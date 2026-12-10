@@ -1,5 +1,7 @@
 """Small shared demo API. Standard library only; not a production dating service."""
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import secrets
@@ -55,6 +57,20 @@ def init_db(db=DB, invites=INVITES):
             to_id TEXT NOT NULL REFERENCES profiles(id),
             PRIMARY KEY (from_id, to_id), CHECK (from_id <> to_id)
         );
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sender_id TEXT NOT NULL REFERENCES profiles(id),
+            recipient_id TEXT NOT NULL REFERENCES profiles(id),
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            read_at TEXT,
+            CHECK (sender_id <> recipient_id)
+        );
+        CREATE INDEX IF NOT EXISTS messages_pair_idx ON messages(sender_id, recipient_id, id);
+        CREATE TABLE IF NOT EXISTS photos (
+            profile_id TEXT PRIMARY KEY REFERENCES profiles(id),
+            mime TEXT NOT NULL, data BLOB NOT NULL
+        );
         """)
         columns = {r[1] for r in con.execute("PRAGMA table_info(profiles)")}
         if "reply_pace" not in columns:
@@ -103,6 +119,18 @@ def profiles_for(con, user):
              "matched": r["id"] in outgoing and r["id"] in incoming} for r in rows]
 
 
+def is_match(con, user, peer):
+    return con.execute("""SELECT 1 FROM likes a JOIN likes b
+        ON a.from_id=b.to_id AND a.to_id=b.from_id
+        WHERE a.from_id=? AND a.to_id=?""", (user, peer)).fetchone() is not None
+
+
+def message(row):
+    return {"id": row["id"], "senderId": row["sender_id"],
+            "recipientId": row["recipient_id"], "text": row["body"],
+            "createdAt": row["created_at"], "read": row["read_at"] is not None}
+
+
 class Handler(BaseHTTPRequestHandler):
     db_path = DB
 
@@ -115,9 +143,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def body_json(self):
+    def respond_photo(self, mime, body):
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body_json(self, max_size=16384):
         size = int(self.headers.get("Content-Length", "0"))
-        if size < 1 or size > 16384:
+        if size < 1 or size > max_size:
             raise ValueError("Invalid body size")
         value = json.loads(self.rfile.read(size))
         if not isinstance(value, dict):
@@ -141,6 +178,21 @@ class Handler(BaseHTTPRequestHandler):
                 user = authenticate(con, code)
                 if not user:
                     return self.respond(401, {"error": "Нужен код приглашения"})
+                if path == "/api/me/photo" and method == "POST":
+                    payload = self.body_json(2_100_000)
+                    try:
+                        raw = base64.b64decode(payload.get("data", ""), validate=True)
+                    except (ValueError, binascii.Error, TypeError):
+                        return self.respond(400, {"error": "Некорректное фото"})
+                    if not 100 <= len(raw) <= 1_500_000 or not (raw.startswith(b"\xff\xd8\xff") and raw.endswith(b"\xff\xd9")):
+                        return self.respond(400, {"error": "Выберите фото JPEG до 1,5 МБ"})
+                    con.execute("INSERT OR REPLACE INTO photos(profile_id,mime,data) VALUES (?,?,?)",
+                                (user, "image/jpeg", raw))
+                    return self.respond(200, {"ok": True})
+                if path.startswith("/api/photos/") and method == "GET":
+                    target = path.removeprefix("/api/photos/")
+                    row = con.execute("SELECT mime,data FROM photos WHERE profile_id=?", (target,)).fetchone()
+                    return self.respond_photo(row["mime"], row["data"]) if row else self.respond(404, {"error": "Фото не найдено"})
                 if path == "/api/me" and method == "GET":
                     return self.respond(200, {"me": profile(con.execute("SELECT * FROM profiles WHERE id=?", (user,)).fetchone())})
                 if path == "/api/me" and method == "PUT":
@@ -163,6 +215,43 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200, {"me": profile(con.execute("SELECT * FROM profiles WHERE id=?", (user,)).fetchone())})
                 if path == "/api/profiles" and method == "GET":
                     return self.respond(200, {"profiles": profiles_for(con, user)})
+                if path == "/api/chats" and method == "GET":
+                    chats = []
+                    for peer in (p for p in profiles_for(con, user) if p["matched"]):
+                        last = con.execute("""SELECT * FROM messages WHERE
+                            (sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?)
+                            ORDER BY id DESC LIMIT 1""", (user, peer["id"], peer["id"], user)).fetchone()
+                        unread = con.execute("""SELECT COUNT(*) FROM messages WHERE
+                            sender_id=? AND recipient_id=? AND read_at IS NULL""", (peer["id"], user)).fetchone()[0]
+                        chats.append({"profile": peer, "lastMessage": message(last) if last else None,
+                                      "unreadCount": unread})
+                    chats.sort(key=lambda c: c["lastMessage"]["id"] if c["lastMessage"] else 0, reverse=True)
+                    return self.respond(200, {"chats": chats})
+                if path.startswith("/api/chats/"):
+                    parts = path.split("/")
+                    if len(parts) not in (4, 5) or (len(parts) == 5 and parts[4] != "read"):
+                        return self.respond(404, {"error": "Неизвестный адрес"})
+                    peer = parts[3]
+                    if not is_match(con, user, peer):
+                        return self.respond(403, {"error": "Переписка доступна после взаимной симпатии"})
+                    if len(parts) == 5 and method == "POST":
+                        con.execute("""UPDATE messages SET read_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                            WHERE sender_id=? AND recipient_id=? AND read_at IS NULL""", (peer, user))
+                        return self.respond(200, {"ok": True})
+                    if len(parts) == 4 and method == "GET":
+                        rows = con.execute("""SELECT * FROM messages WHERE
+                            (sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?)
+                            ORDER BY id DESC LIMIT 200""", (user, peer, peer, user)).fetchall()
+                        return self.respond(200, {"messages": [message(r) for r in reversed(rows)]})
+                    if len(parts) == 4 and method == "POST":
+                        content = str(self.body_json().get("text", "")).strip()
+                        if not 1 <= len(content) <= 1000:
+                            return self.respond(400, {"error": "Сообщение: от 1 до 1000 символов"})
+                        cursor = con.execute("INSERT INTO messages(sender_id,recipient_id,body) VALUES (?,?,?)",
+                                             (user, peer, content))
+                        row = con.execute("SELECT * FROM messages WHERE id=?", (cursor.lastrowid,)).fetchone()
+                        return self.respond(201, {"message": message(row)})
+                    return self.respond(404, {"error": "Неизвестный адрес"})
                 if path.startswith("/api/likes/") and method in ("POST", "DELETE"):
                     target = path.removeprefix("/api/likes/")
                     if target == user or not con.execute("SELECT 1 FROM profiles WHERE id=?", (target,)).fetchone():

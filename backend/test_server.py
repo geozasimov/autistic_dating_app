@@ -1,4 +1,5 @@
 import json
+import base64
 import sqlite3
 import tempfile
 import threading
@@ -65,6 +66,36 @@ class ServerTest(unittest.TestCase):
         with connect(self.db) as con:
             count = con.execute("SELECT COUNT(*) FROM likes WHERE from_id='friend1' AND to_id='friend2'").fetchone()[0]
         self.assertEqual(count, 1)
+
+    def test_chat_requires_match_and_persists_messages(self):
+        you = self.codes["you"]
+        friend = self.codes["friend1"]
+        self.assertEqual(self.request("POST", "/api/chats/friend1", you, {"text": "Привет"})[0], 403)
+        self.request("POST", "/api/likes/friend1", you)
+        self.request("POST", "/api/likes/you", friend)
+        self.assertEqual(self.request("POST", "/api/chats/friend1", you, {"text": "  "})[0], 400)
+        status, response = self.request("POST", "/api/chats/friend1", you, {"text": "Привет!"})
+        self.assertEqual(status, 201)
+        self.assertEqual(response["message"]["text"], "Привет!")
+        status, response = self.request("GET", "/api/chats/you", friend)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["messages"][0]["text"], "Привет!")
+        self.assertEqual(self.request("GET", "/api/chats", friend)[1]["chats"][0]["unreadCount"], 1)
+        self.request("POST", "/api/chats/you/read", friend)
+        self.assertEqual(self.request("GET", "/api/chats", friend)[1]["chats"][0]["unreadCount"], 0)
+        with connect(self.db) as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 1)
+        self.request("DELETE", "/api/likes/you", friend)
+        self.assertEqual(self.request("GET", "/api/chats/you", friend)[0], 403)
+
+    def test_photo_upload_and_authenticated_read(self):
+        photo = b"\xff\xd8\xff" + b"0" * 100 + b"\xff\xd9"
+        encoded = base64.b64encode(photo).decode()
+        self.assertEqual(self.request("POST", "/api/me/photo", self.codes["you"], {"data": encoded})[0], 200)
+        self.assertEqual(self.request("POST", "/api/me/photo", self.codes["friend1"], {"data": "bad"})[0], 400)
+        req = urllib.request.Request(self.url + "/api/photos/you", headers={"Authorization": "Bearer " + self.codes["friend1"]})
+        with urllib.request.urlopen(req) as response:
+            self.assertEqual(response.read(), photo)
 
     def test_profile_validation(self):
         code = self.codes["you"]

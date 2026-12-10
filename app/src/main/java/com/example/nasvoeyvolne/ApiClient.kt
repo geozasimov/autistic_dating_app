@@ -1,6 +1,7 @@
 package com.example.nasvoeyvolne
 
 import org.json.JSONObject
+import android.util.Base64
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -9,6 +10,18 @@ data class RemoteProfile(
     val communication: String, val firstMeeting: String,
     val replyPace: String = "", val sensoryPreferences: String = "",
     val likedByMe: Boolean = false, val matched: Boolean = false
+)
+
+data class ChatMessage(
+    val id: Long, val senderId: String, val recipientId: String,
+    val text: String, val createdAt: String, val read: Boolean
+)
+
+data class ChatPreview(val profile: RemoteProfile, val lastMessage: ChatMessage?, val unreadCount: Int)
+
+private fun JSONObject.toMessage() = ChatMessage(
+    getLong("id"), getString("senderId"), getString("recipientId"),
+    getString("text"), getString("createdAt"), getBoolean("read")
 )
 
 private fun JSONObject.toProfile() = RemoteProfile(
@@ -48,6 +61,36 @@ class ApiClient(private val baseUrl: String, private val code: String) {
     }
     fun like(id: String, enabled: Boolean): RemoteProfile =
         call(if (enabled) "POST" else "DELETE", "/api/likes/$id").getJSONObject("profile").toProfile()
+    fun chats(): List<ChatPreview> {
+        val items = call("GET", "/api/chats").getJSONArray("chats")
+        return (0 until items.length()).map {
+            val item = items.getJSONObject(it)
+            ChatPreview(item.getJSONObject("profile").toProfile(),
+                item.optJSONObject("lastMessage")?.toMessage(), item.getInt("unreadCount"))
+        }
+    }
+    fun messages(peerId: String): List<ChatMessage> {
+        val items = call("GET", "/api/chats/$peerId").getJSONArray("messages")
+        return (0 until items.length()).map { items.getJSONObject(it).toMessage() }
+    }
+    fun sendMessage(peerId: String, text: String): ChatMessage =
+        call("POST", "/api/chats/$peerId", JSONObject().put("text", text))
+            .getJSONObject("message").toMessage()
+    fun markRead(peerId: String) { call("POST", "/api/chats/$peerId/read") }
+    fun uploadPhoto(jpeg: ByteArray) {
+        call("POST", "/api/me/photo", JSONObject().put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP)))
+    }
+    fun photo(id: String): ByteArray? {
+        val connection = URL(baseUrl.trimEnd('/') + "/api/photos/$id").openConnection() as HttpURLConnection
+        connection.connectTimeout = 8000
+        connection.readTimeout = 8000
+        connection.setRequestProperty("Authorization", "Bearer $code")
+        try {
+            if (connection.responseCode == 404) return null
+            if (connection.responseCode !in 200..299) throw IllegalStateException("Не удалось загрузить фото")
+            return connection.inputStream.use { it.readBytes() }
+        } finally { connection.disconnect() }
+    }
     fun updateMe(me: RemoteProfile): RemoteProfile = call("PUT", "/api/me", JSONObject()
         .put("name", me.name).put("age", me.age).put("interests", me.interests)
         .put("communication", me.communication).put("firstMeeting", me.firstMeeting)

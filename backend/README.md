@@ -10,4 +10,4 @@ Windows: запустить `start-backend.bat`. В консоли появят�
 
 Если все телефоны в одной Wi-Fi сети, сервер можно запустить `python server.py --host 0.0.0.0`, а в приложении указать `http://IP_КОМПЬЮТЕРА:8765`. Для этого Windows Firewall должен разрешить входящие подключения к Python на частной сети. HTTP подходит только для вымышленных демоданных: код передаётся без шифрования.
 
-API: `POST /api/session`, `GET/PUT /api/me`, `GET /api/profiles`, `POST/DELETE /api/likes/{id}`. Для всех запросов кроме входа и health требуется `Authorization: Bearer <личный код>`.
+API: `POST /api/session`, `GET/PUT /api/me`, `GET /api/profiles`, `POST/DELETE /api/likes/{id}`, `GET /api/chats`, `GET/POST /api/chats/{id}`, `POST /api/chats/{id}/read`, `POST /api/me/photo`, `GET /api/photos/{id}`. Для всех запросов кроме входа и health требуется `Authorization: Bearer <личный код>`. Чат доступен только при взаимной симпатии. Фото загружается как JPEG в JSON `{"data":"<base64>"}` (до 1,5 МБ), а сервер хранит его в SQLite.
