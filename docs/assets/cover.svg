@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc">
+  <title id="title">На своей волне</title>
+  <desc id="desc">Знакомства в удобном темпе</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101A35"/>
+      <stop offset="1" stop-color="#23335E"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#82DCD2"/>
+      <stop offset="1" stop-color="#A6A7FF"/>
+    </linearGradient>
+    <filter id="soft"><feGaussianBlur stdDeviation="45"/></filter>
+  </defs>
+  <rect width="1200" height="360" rx="28" fill="url(#bg)"/>
+  <circle cx="1080" cy="42" r="170" fill="#6F80FF" opacity=".18" filter="url(#soft)"/>
+  <circle cx="955" cy="312" r="170" fill="#53D6CC" opacity=".18" filter="url(#soft)"/>
+  <path d="M0 292 C130 232 224 335 350 280 S581 227 700 283 S933 329 1200 240" fill="none" stroke="url(#wave)" stroke-width="3" opacity=".65"/>
+  <path d="M0 322 C148 262 223 355 362 310 S592 256 711 314 S950 356 1200 275" fill="none" stroke="url(#wave)" stroke-width="2" opacity=".35"/>
+  <g transform="translate(945 116)">
+    <circle cx="0" cy="28" r="46" fill="none" stroke="#82DCD2" stroke-width="4" opacity=".9"/>
+    <circle cx="99" cy="28" r="46" fill="none" stroke="#A6A7FF" stroke-width="4" opacity=".9"/>
+    <path d="M36 28 C57 0 69 0 63 28 C69 55 57 56 36 28Z" fill="#F7C8DE" opacity=".95"/>
+    <circle cx="-57" cy="-42" r="5" fill="#82DCD2"/>
+    <circle cx="148" cy="-20" r="4" fill="#A6A7FF"/>
+    <circle cx="159" cy="101" r="6" fill="#82DCD2" opacity=".7"/>
+  </g>
+  <text x="78" y="137" fill="#F7F9FF" font-family="Arial, sans-serif" font-size="58" font-weight="700">На своей волне</text>
+  <text x="81" y="192" fill="#BFD0EC" font-family="Arial, sans-serif" font-size="24">Знакомства в удобном темпе</text>
+  <rect x="80" y="232" width="318" height="42" rx="21" fill="#82DCD2" opacity=".14" stroke="#82DCD2" stroke-opacity=".55"/>
+  <text x="106" y="260" fill="#B4F1EA" font-family="Arial, sans-serif" font-size="16" font-weight="600">Ясно. Спокойно. По согласию.</text>
+</svg>
