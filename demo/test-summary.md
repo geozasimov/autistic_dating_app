@@ -1,3 +1,7 @@
 # Результат проверки
 
-Автоматический и ручной прогон пока не выполнены: в текущей среде нет JDK, Gradle и Android SDK. Команда для проверки: `gradle testDebugUnitTest assembleDebug`. Ожидаются 2 успешных unit-теста и APK. Дата подготовки: 2026-12-10.
+Дата: 10.12.2026. Среда: Windows 11, Eclipse Temurin JDK 17.0.21.1, Gradle 8.11.1, Android SDK 35.
+
+Команды: `gradlew.bat assembleDebug` и `gradlew.bat testDebugUnitTest`.
+
+Результат: BUILD SUCCESSFUL, APK создан; 2 unit-теста, 0 ошибок (см. `app/build/test-results/testDebugUnitTest/`). Ручной прогон на устройстве или эмуляторе пока не выполнен.

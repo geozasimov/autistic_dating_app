@@ -8,7 +8,7 @@
 
 ## Сборка
 
-Android Studio с JDK 17, Android SDK 35, Gradle 8.11.1. Открыть эту папку в Android Studio и запустить `app` на Android API 24+. Через установленный Gradle 8.11.1: `gradle testDebugUnitTest assembleDebug`. Gradle wrapper не включён, поэтому для чистой копии нужна установленная версия Gradle. APK после сборки: `app/build/outputs/apk/debug/app-debug.apk`. Проверка на устройстве или эмуляторе в этой копии пока не проводилась.
+Android Studio с JDK 17 и Android SDK 35. Открыть эту папку в Android Studio и запустить `app` на Android API 24+. Из терминала Windows: `gradlew.bat testDebugUnitTest assembleDebug`. Gradle wrapper 8.11.1 включён. Готовый debug APK для установки на телефон: [`demo/NaSvoeyVolne-0.1-debug.apk`](demo/NaSvoeyVolne-0.1-debug.apk). Сборочный файл также находится в `app/build/outputs/apk/debug/app-debug.apk`. Сборка и 2 unit-теста прошли 10.12.2026 на Windows 11; проверка на устройстве или эмуляторе пока не проводилась.
 
 ## Документы
 
