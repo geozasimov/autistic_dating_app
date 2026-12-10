@@ -1,6 +1,8 @@
 package com.example.nasvoeyvolne
 
 import android.os.Bundle
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -25,13 +27,16 @@ class MainActivity : ComponentActivity() {
             var selectedId by remember { mutableStateOf<String?>(null) }
             var error by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
-            var showIntro by remember { mutableStateOf(false) }
+            var draft by remember { mutableStateOf("") }
+            var copied by remember { mutableStateOf(false) }
             var editing by remember { mutableStateOf(false) }
             var name by remember { mutableStateOf("") }
             var age by remember { mutableStateOf("") }
             var interests by remember { mutableStateOf("") }
             var communication by remember { mutableStateOf("") }
             var firstMeeting by remember { mutableStateOf("") }
+            var replyPace by remember { mutableStateOf("") }
+            var sensoryPreferences by remember { mutableStateOf("") }
 
             fun runRequest(work: () -> Unit) {
                 busy = true
@@ -84,6 +89,7 @@ class MainActivity : ComponentActivity() {
                                     val self = me ?: return@TextButton
                                     name = self.name; age = self.age.toString(); interests = self.interests
                                     communication = self.communication; firstMeeting = self.firstMeeting
+                                    replyPace = self.replyPace; sensoryPreferences = self.sensoryPreferences
                                     editing = true; selectedId = null
                                 }) { Text("Моя анкета") }
                                 TextButton(onClick = { connected = false; selectedId = null; editing = false }) { Text("Сменить вход") }
@@ -95,12 +101,19 @@ class MainActivity : ComponentActivity() {
                                 OutlinedTextField(interests, { interests = it }, label = { Text("Интересы") }, modifier = Modifier.fillMaxWidth())
                                 OutlinedTextField(communication, { communication = it }, label = { Text("Как удобно общаться") }, modifier = Modifier.fillMaxWidth())
                                 OutlinedTextField(firstMeeting, { firstMeeting = it }, label = { Text("Первая встреча") }, modifier = Modifier.fillMaxWidth())
+                                Spacer(Modifier.height(8.dp))
+                                Text("Эти предпочтения необязательны. Напишите то, что удобно именно вам.")
+                                OutlinedTextField(replyPace, { replyPace = it }, label = { Text("Темп ответов") },
+                                    placeholder = { Text("Например: отвечаю вечером") }, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(sensoryPreferences, { sensoryPreferences = it }, label = { Text("Комфортная обстановка") },
+                                    placeholder = { Text("Например: без громкой музыки") }, modifier = Modifier.fillMaxWidth())
                                 Spacer(Modifier.height(12.dp))
                                 Button(onClick = {
                                     val self = me ?: return@Button
                                     runRequest {
                                         val updated = client().updateMe(self.copy(name = name, age = age.toIntOrNull() ?: 0,
-                                            interests = interests, communication = communication, firstMeeting = firstMeeting))
+                                            interests = interests, communication = communication, firstMeeting = firstMeeting,
+                                            replyPace = replyPace, sensoryPreferences = sensoryPreferences))
                                         runOnUiThread { me = updated; editing = false }
                                     }
                                 }, enabled = !busy) { Text("Сохранить") }
@@ -114,29 +127,46 @@ class MainActivity : ComponentActivity() {
                                             Text("${p.name}, ${p.age}", style = MaterialTheme.typography.titleLarge)
                                             Text(p.interests)
                                             if (p.matched) Text("Взаимный интерес")
-                                            Button(onClick = { selectedId = p.id; showIntro = false }) { Text("Открыть профиль") }
+                                            Button(onClick = { selectedId = p.id; draft = ""; copied = false }) { Text("Открыть профиль") }
                                         }
                                     }
                                 }
                             } else {
                                 val p = profiles.find { it.id == selectedId }
-                                TextButton(onClick = { selectedId = null; showIntro = false }) { Text("← К списку") }
+                                TextButton(onClick = { selectedId = null; draft = ""; copied = false }) { Text("← К списку") }
                                 if (p != null) {
                                     Text("${p.name}, ${p.age}", style = MaterialTheme.typography.headlineSmall)
                                     Text("Интересы: ${p.interests}")
                                     Text("Общение: ${p.communication}")
                                     Text("Первая встреча: ${p.firstMeeting}")
+                                    if (p.replyPace.isNotBlank()) Text("Темп ответов: ${p.replyPace}")
+                                    if (p.sensoryPreferences.isNotBlank()) Text("Комфортная обстановка: ${p.sensoryPreferences}")
                                     Spacer(Modifier.height(12.dp))
                                     Button(onClick = {
                                         runRequest {
                                             val updated = client().like(p.id, !p.likedByMe)
-                                            runOnUiThread { profiles = profiles.map { if (it.id == p.id) updated else it }; showIntro = false }
+                                            runOnUiThread { profiles = profiles.map { if (it.id == p.id) updated else it }; draft = ""; copied = false }
                                         }
                                     }, enabled = !busy) { Text(if (p.likedByMe) "Убрать интерес" else "Мне интересно") }
                                     if (p.matched) {
                                         Text("Взаимный интерес!", style = MaterialTheme.typography.titleLarge)
-                                        TextButton(onClick = { showIntro = true }) { Text("Подсказка первого сообщения") }
-                                        if (showIntro) Text("Привет, ${p.name}! Мне интересны ${p.interests.lowercase()}. Хочешь пообщаться в удобном для нас темпе?")
+                                        Spacer(Modifier.height(12.dp))
+                                        Text("Помощник общения", style = MaterialTheme.typography.titleLarge)
+                                        Text("Выберите фразу и измените её под себя. Ничего не отправляется автоматически.")
+                                        OutlinedButton(onClick = { draft = "Привет, ${p.name}! Мне интересны ${p.interests.substringBefore(',').lowercase()}. Удобно ли тебе немного пообщаться здесь?"; copied = false }) { Text("Начать разговор") }
+                                        OutlinedButton(onClick = { draft = "Мне комфортно отвечать ${me?.replyPace?.lowercase()?.ifBlank { "в своём темпе" } ?: "в своём темпе"}. А какой темп удобен тебе?"; copied = false }) { Text("Согласовать темп") }
+                                        OutlinedButton(onClick = { draft = "Хочешь встретиться в формате, который удобен нам обоим? Мне подходит ${me?.firstMeeting?.lowercase() ?: "спокойная встреча"}. Если тебе не хочется, это нормально."; copied = false }) { Text("Предложить встречу") }
+                                        OutlinedButton(onClick = { draft = "Сейчас мне нужна пауза в переписке. Я вернусь к разговору позже."; copied = false }) { Text("Обозначить паузу") }
+                                        if (draft.isNotBlank()) {
+                                            OutlinedTextField(draft, { draft = it; copied = false }, label = { Text("Ваш текст") },
+                                                modifier = Modifier.fillMaxWidth(), minLines = 3)
+                                            Button(onClick = {
+                                                val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                                                clipboard.setPrimaryClip(ClipData.newPlainText("Текст сообщения", draft))
+                                                copied = true
+                                            }) { Text("Скопировать текст") }
+                                            if (copied) Text("Скопировано. Вы сами решаете, отправлять ли сообщение.")
+                                        }
                                     } else if (p.likedByMe) Text("Интерес сохранён. Другой участник ещё не ответил.")
                                 }
                             }

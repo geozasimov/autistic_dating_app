@@ -15,12 +15,12 @@ DB = DATA / "dating.sqlite3"
 INVITES = DATA / "invites.json"
 
 SEED = [
-    ("you", "Участник 1", 25, "Книги, прогулки", "Переписка без спешки", "Тихое кафе"),
-    ("friend1", "Участник 2", 26, "Музыка, настольные игры", "Прямые вопросы", "Прогулка"),
-    ("friend2", "Участник 3", 24, "Кино, растения", "Можно отвечать позже", "Онлайн-звонок"),
-    ("mira", "Мира", 25, "Книги, коты", "Люблю ясные договорённости", "Тихое кафе"),
-    ("alex", "Алекс", 27, "Музеи, настолки", "Удобно назначить время ответа", "Парк"),
-    ("sasha", "Саша", 24, "Рисование, кино", "Предпочитаю прямые вопросы", "Онлайн-звонок"),
+    ("you", "Участник 1", 25, "Книги, прогулки", "Переписка без спешки", "Тихое кафе", "Можно ответить позже", "Тихое место"),
+    ("friend1", "Участник 2", 26, "Музыка, настольные игры", "Прямые вопросы", "Прогулка", "Договоримся заранее", "Прогулка без толпы"),
+    ("friend2", "Участник 3", 24, "Кино, растения", "Можно отвечать позже", "Онлайн-звонок", "Можно ответить позже", "Онлайн"),
+    ("mira", "Мира", 25, "Книги, коты", "Люблю ясные договорённости", "Тихое кафе", "В течение дня", "Без громкой музыки"),
+    ("alex", "Алекс", 27, "Музеи, настолки", "Удобно назначить время ответа", "Парк", "Договоримся заранее", "Без толпы"),
+    ("sasha", "Саша", 24, "Рисование, кино", "Предпочитаю прямые вопросы", "Онлайн-звонок", "Можно ответить позже", "Сначала онлайн"),
 ]
 
 
@@ -47,7 +47,8 @@ def init_db(db=DB, invites=INVITES):
         CREATE TABLE IF NOT EXISTS profiles (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, age INTEGER NOT NULL,
             interests TEXT NOT NULL, communication TEXT NOT NULL,
-            first_meeting TEXT NOT NULL, invite_hash TEXT UNIQUE
+            first_meeting TEXT NOT NULL, invite_hash TEXT UNIQUE,
+            reply_pace TEXT NOT NULL DEFAULT '', sensory_preferences TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS likes (
             from_id TEXT NOT NULL REFERENCES profiles(id),
@@ -55,8 +56,17 @@ def init_db(db=DB, invites=INVITES):
             PRIMARY KEY (from_id, to_id), CHECK (from_id <> to_id)
         );
         """)
+        columns = {r[1] for r in con.execute("PRAGMA table_info(profiles)")}
+        if "reply_pace" not in columns:
+            con.execute("ALTER TABLE profiles ADD COLUMN reply_pace TEXT NOT NULL DEFAULT ''")
+        if "sensory_preferences" not in columns:
+            con.execute("ALTER TABLE profiles ADD COLUMN sensory_preferences TEXT NOT NULL DEFAULT ''")
+        if "reply_pace" not in columns or "sensory_preferences" not in columns:
+            for row in SEED:
+                con.execute("UPDATE profiles SET reply_pace=?, sensory_preferences=? WHERE id=?",
+                            (row[6], row[7], row[0]))
         for row in SEED:
-            con.execute("INSERT OR IGNORE INTO profiles (id,name,age,interests,communication,first_meeting) VALUES (?,?,?,?,?,?)", row)
+            con.execute("INSERT OR IGNORE INTO profiles (id,name,age,interests,communication,first_meeting,reply_pace,sensory_preferences) VALUES (?,?,?,?,?,?,?,?)", row)
         if not invites.exists():
             codes = {pid: secrets.token_urlsafe(18) for pid in ("you", "friend1", "friend2")}
             invites.write_text(json.dumps(codes, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -74,7 +84,8 @@ def init_db(db=DB, invites=INVITES):
 def profile(row):
     return {"id": row["id"], "name": row["name"], "age": row["age"],
             "interests": row["interests"], "communication": row["communication"],
-            "firstMeeting": row["first_meeting"]}
+            "firstMeeting": row["first_meeting"], "replyPace": row["reply_pace"],
+            "sensoryPreferences": row["sensory_preferences"]}
 
 
 def authenticate(con, code):
@@ -138,13 +149,17 @@ class Handler(BaseHTTPRequestHandler):
                     interests = str(data.get("interests", "")).strip()
                     communication = str(data.get("communication", "")).strip()
                     meeting = str(data.get("firstMeeting", "")).strip()
+                    current = con.execute("SELECT * FROM profiles WHERE id=?", (user,)).fetchone()
+                    pace = str(data.get("replyPace", current["reply_pace"])).strip()
+                    sensory = str(data.get("sensoryPreferences", current["sensory_preferences"])).strip()
                     age = data.get("age")
                     if not (1 <= len(name) <= 60 and 1 <= len(interests) <= 200 and
                             1 <= len(communication) <= 200 and 1 <= len(meeting) <= 200 and
+                            len(pace) <= 120 and len(sensory) <= 120 and
                             type(age) is int and 18 <= age <= 100):
                         return self.respond(400, {"error": "Заполните все поля; возраст от 18 до 100 лет"})
-                    con.execute("UPDATE profiles SET name=?,age=?,interests=?,communication=?,first_meeting=? WHERE id=?",
-                                (name, age, interests, communication, meeting, user))
+                    con.execute("UPDATE profiles SET name=?,age=?,interests=?,communication=?,first_meeting=?,reply_pace=?,sensory_preferences=? WHERE id=?",
+                                (name, age, interests, communication, meeting, pace, sensory, user))
                     return self.respond(200, {"me": profile(con.execute("SELECT * FROM profiles WHERE id=?", (user,)).fetchone())})
                 if path == "/api/profiles" and method == "GET":
                     return self.respond(200, {"profiles": profiles_for(con, user)})

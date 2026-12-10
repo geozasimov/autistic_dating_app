@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -71,10 +72,29 @@ class ServerTest(unittest.TestCase):
             "interests": "Книги", "communication": "Текст", "firstMeeting": "Кафе"})
         self.assertEqual(status, 400)
         status, response = self.request("PUT", "/api/me", code, {"name": "Новый участник", "age": 23,
-            "interests": "Книги", "communication": "Текст", "firstMeeting": "Кафе"})
+            "interests": "Книги", "communication": "Текст", "firstMeeting": "Кафе",
+            "replyPace": "Отвечаю вечером", "sensoryPreferences": "Без музыки"})
         self.assertEqual(status, 200)
         self.assertEqual(response["me"]["name"], "Новый участник")
         self.assertEqual(self.request("GET", "/api/me", code)[1]["me"]["name"], "Новый участник")
+        self.assertEqual(self.request("GET", "/api/me", code)[1]["me"]["replyPace"], "Отвечаю вечером")
+
+    def test_existing_database_is_migrated(self):
+        old = Path(self.tmp.name) / "old.sqlite3"
+        con = sqlite3.connect(old)
+        try:
+            con.execute("CREATE TABLE profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL, age INTEGER NOT NULL, interests TEXT NOT NULL, communication TEXT NOT NULL, first_meeting TEXT NOT NULL, invite_hash TEXT UNIQUE)")
+            con.commit()
+        finally:
+            con.close()
+        init_db(old, Path(self.tmp.name) / "old-invites.json")
+        with connect(old) as con:
+            names = {r[1] for r in con.execute("PRAGMA table_info(profiles)")}
+            mira = con.execute("SELECT reply_pace, sensory_preferences FROM profiles WHERE id='mira'").fetchone()
+        self.assertIn("reply_pace", names)
+        self.assertIn("sensory_preferences", names)
+        self.assertEqual(mira[0], "В течение дня")
+        self.assertEqual(mira[1], "Без громкой музыки")
 
 
 if __name__ == "__main__":
