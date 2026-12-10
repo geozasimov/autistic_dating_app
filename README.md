@@ -6,7 +6,7 @@
   <img alt="Android 7.0+" src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white">
   <img alt="Kotlin и Jetpack Compose" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white">
   <img alt="Python и SQLite" src="https://img.shields.io/badge/Python-SQLite-3776AB?style=flat-square&logo=python&logoColor=white">
-  <img alt="Версия 0.4" src="https://img.shields.io/badge/version-0.4-7C8CFF?style=flat-square">
+  <img alt="Версия 0.5" src="https://img.shields.io/badge/version-0.5-7C8CFF?style=flat-square">
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="demo/NaSvoeyVolne-0.4-debug.apk"><strong>Скачать APK</strong></a> ·
+  <a href="demo/NaSvoeyVolne-0.5-debug.apk"><strong>Скачать APK</strong></a> ·
   <a href="#запуск-для-троих"><strong>Запустить для троих</strong></a> ·
   <a href="docs/inclusive-design.md"><strong>Почему именно так</strong></a>
 </p>
@@ -42,7 +42,7 @@
 
 1. На компьютере откройте [`backend/start-backend.bat`](backend/start-backend.bat). При первом запуске появятся коды `you`, `friend1`, `friend2`. Они также сохраняются только на вашем компьютере в `backend/data/invites.json`.
 2. Откройте второе окно с [`backend/start-tunnel.bat`](backend/start-tunnel.bat). Скрипт скачает `cloudflared` с официального GitHub Cloudflare и покажет временный адрес вида `https://…trycloudflare.com`. Иногда DNS начинает отвечать примерно через минуту.
-3. Установите [APK 0.4](demo/NaSvoeyVolne-0.4-debug.apk) на каждый телефон. Передайте двум друзьям **адрес сервера и по одному отдельному коду**. На первом экране приложения каждый вводит адрес целиком и свой код.
+3. Установите [APK 0.5](demo/NaSvoeyVolne-0.5-debug.apk) на каждый телефон. Передайте двум друзьям **адрес сервера и по одному отдельному коду**. На первом экране приложения каждый вводит адрес целиком и свой код.
 4. Оставьте оба окна на компьютере открытыми. Если перезапустить туннель, выдастся новый адрес; коды и база сохранятся.
 
 **Быстрая демонстрация:** `you` листает карточку Миры вправо и видит совпадение. `friend1` и `friend2` ставят симпатии друг другу, открывают раздел «Чаты» и переписываются. Фото для своей анкеты выбирается в разделе «Анкета».
@@ -79,7 +79,7 @@ python -m unittest discover -s backend -p test_server.py -q
 .\gradlew.bat assembleDebug
 ```
 
-APK появится в `app/build/outputs/apk/debug/app-debug.apk`. На Windows 11 прошли шесть серверных тестов и сборка APK 0.4; результаты записаны в [demo/test-summary.md](demo/test-summary.md). Проверка интерфейса на трёх физических телефонах ещё нужна.
+APK появится в `app/build/outputs/apk/debug/app-debug.apk`. На Windows 11 прошли шесть серверных тестов и сборка APK 0.5; результаты записаны в [demo/test-summary.md](demo/test-summary.md). Проверка интерфейса на трёх физических телефонах ещё нужна.
 
 ## Перед развитием проекта
 
