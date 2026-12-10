@@ -1,0 +1,192 @@
+"""Small shared demo API. Standard library only; not a production dating service."""
+import argparse
+import hashlib
+import json
+import secrets
+import sqlite3
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE / "data"
+DB = DATA / "dating.sqlite3"
+INVITES = DATA / "invites.json"
+
+SEED = [
+    ("you", "Участник 1", 25, "Книги, прогулки", "Переписка без спешки", "Тихое кафе"),
+    ("friend1", "Участник 2", 26, "Музыка, настольные игры", "Прямые вопросы", "Прогулка"),
+    ("friend2", "Участник 3", 24, "Кино, растения", "Можно отвечать позже", "Онлайн-звонок"),
+    ("mira", "Мира", 25, "Книги, коты", "Люблю ясные договорённости", "Тихое кафе"),
+    ("alex", "Алекс", 27, "Музеи, настолки", "Удобно назначить время ответа", "Парк"),
+    ("sasha", "Саша", 24, "Рисование, кино", "Предпочитаю прямые вопросы", "Онлайн-звонок"),
+]
+
+
+def digest(code):
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+@contextmanager
+def connect(db=DB):
+    con = sqlite3.connect(db, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
+    try:
+        yield con
+        con.commit()
+    finally:
+        con.close()
+
+
+def init_db(db=DB, invites=INVITES):
+    db.parent.mkdir(parents=True, exist_ok=True)
+    with connect(db) as con:
+        con.executescript("""
+        CREATE TABLE IF NOT EXISTS profiles (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, age INTEGER NOT NULL,
+            interests TEXT NOT NULL, communication TEXT NOT NULL,
+            first_meeting TEXT NOT NULL, invite_hash TEXT UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS likes (
+            from_id TEXT NOT NULL REFERENCES profiles(id),
+            to_id TEXT NOT NULL REFERENCES profiles(id),
+            PRIMARY KEY (from_id, to_id), CHECK (from_id <> to_id)
+        );
+        """)
+        for row in SEED:
+            con.execute("INSERT OR IGNORE INTO profiles (id,name,age,interests,communication,first_meeting) VALUES (?,?,?,?,?,?)", row)
+        if not invites.exists():
+            codes = {pid: secrets.token_urlsafe(18) for pid in ("you", "friend1", "friend2")}
+            invites.write_text(json.dumps(codes, ensure_ascii=False, indent=2), encoding="utf-8")
+            for pid, code in codes.items():
+                con.execute("UPDATE profiles SET invite_hash=? WHERE id=?", (digest(code), pid))
+            # One synthetic example makes the mutual-interest path easy to show.
+            con.execute("INSERT OR IGNORE INTO likes VALUES ('mira','you')")
+        else:
+            codes = json.loads(invites.read_text(encoding="utf-8"))
+            for pid, code in codes.items():
+                con.execute("UPDATE profiles SET invite_hash=? WHERE id=?", (digest(code), pid))
+    return codes
+
+
+def profile(row):
+    return {"id": row["id"], "name": row["name"], "age": row["age"],
+            "interests": row["interests"], "communication": row["communication"],
+            "firstMeeting": row["first_meeting"]}
+
+
+def authenticate(con, code):
+    if not code:
+        return None
+    row = con.execute("SELECT id FROM profiles WHERE invite_hash=?", (digest(code),)).fetchone()
+    return row["id"] if row else None
+
+
+def profiles_for(con, user):
+    rows = con.execute("SELECT * FROM profiles WHERE id<>? ORDER BY id", (user,)).fetchall()
+    outgoing = {r[0] for r in con.execute("SELECT to_id FROM likes WHERE from_id=?", (user,))}
+    incoming = {r[0] for r in con.execute("SELECT from_id FROM likes WHERE to_id=?", (user,))}
+    return [{**profile(r), "likedByMe": r["id"] in outgoing,
+             "matched": r["id"] in outgoing and r["id"] in incoming} for r in rows]
+
+
+class Handler(BaseHTTPRequestHandler):
+    db_path = DB
+
+    def respond(self, status, value):
+        body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body_json(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        if size < 1 or size > 16384:
+            raise ValueError("Invalid body size")
+        value = json.loads(self.rfile.read(size))
+        if not isinstance(value, dict):
+            raise ValueError("Expected JSON object")
+        return value
+
+    def handle_api(self, method):
+        path = urlparse(self.path).path
+        if path == "/health" and method == "GET":
+            return self.respond(200, {"status": "ok"})
+        try:
+            with connect(self.db_path) as con:
+                if path == "/api/session" and method == "POST":
+                    code = str(self.body_json().get("code", ""))
+                    user = authenticate(con, code)
+                    if not user:
+                        return self.respond(401, {"error": "Неверный код приглашения"})
+                    return self.respond(200, {"me": profile(con.execute("SELECT * FROM profiles WHERE id=?", (user,)).fetchone())})
+                auth = self.headers.get("Authorization", "")
+                code = auth[7:] if auth.startswith("Bearer ") else ""
+                user = authenticate(con, code)
+                if not user:
+                    return self.respond(401, {"error": "Нужен код приглашения"})
+                if path == "/api/me" and method == "GET":
+                    return self.respond(200, {"me": profile(con.execute("SELECT * FROM profiles WHERE id=?", (user,)).fetchone())})
+                if path == "/api/me" and method == "PUT":
+                    data = self.body_json()
+                    name = str(data.get("name", "")).strip()
+                    interests = str(data.get("interests", "")).strip()
+                    communication = str(data.get("communication", "")).strip()
+                    meeting = str(data.get("firstMeeting", "")).strip()
+                    age = data.get("age")
+                    if not (1 <= len(name) <= 60 and 1 <= len(interests) <= 200 and
+                            1 <= len(communication) <= 200 and 1 <= len(meeting) <= 200 and
+                            type(age) is int and 18 <= age <= 100):
+                        return self.respond(400, {"error": "Заполните все поля; возраст от 18 до 100 лет"})
+                    con.execute("UPDATE profiles SET name=?,age=?,interests=?,communication=?,first_meeting=? WHERE id=?",
+                                (name, age, interests, communication, meeting, user))
+                    return self.respond(200, {"me": profile(con.execute("SELECT * FROM profiles WHERE id=?", (user,)).fetchone())})
+                if path == "/api/profiles" and method == "GET":
+                    return self.respond(200, {"profiles": profiles_for(con, user)})
+                if path.startswith("/api/likes/") and method in ("POST", "DELETE"):
+                    target = path.removeprefix("/api/likes/")
+                    if target == user or not con.execute("SELECT 1 FROM profiles WHERE id=?", (target,)).fetchone():
+                        return self.respond(400, {"error": "Профиль не найден"})
+                    if method == "POST":
+                        con.execute("INSERT OR IGNORE INTO likes VALUES (?,?)", (user, target))
+                    else:
+                        con.execute("DELETE FROM likes WHERE from_id=? AND to_id=?", (user, target))
+                    item = next(p for p in profiles_for(con, user) if p["id"] == target)
+                    return self.respond(200, {"profile": item})
+                return self.respond(404, {"error": "Неизвестный адрес"})
+        except (ValueError, json.JSONDecodeError):
+            return self.respond(400, {"error": "Некорректный запрос"})
+
+    def do_GET(self):
+        self.handle_api("GET")
+
+    def do_POST(self):
+        self.handle_api("POST")
+
+    def do_PUT(self):
+        self.handle_api("PUT")
+
+    def do_DELETE(self):
+        self.handle_api("DELETE")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    codes = init_db()
+    print("Demo invite codes (share each code privately):", flush=True)
+    for pid, code in codes.items():
+        print(f"  {pid}: {code}", flush=True)
+    print(f"Server: http://{args.host}:{args.port}", flush=True)
+    ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

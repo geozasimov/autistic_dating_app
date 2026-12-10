@@ -6,3 +6,9 @@ local.properties
 *.iml
 *.jks
 *.keystore
+
+backend/data/
+backend/tools/
+
+__pycache__/
+*.pyc

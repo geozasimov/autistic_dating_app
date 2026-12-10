@@ -1,0 +1,81 @@
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from server import Handler, connect, init_db
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.db = base / "test.sqlite3"
+        self.codes = init_db(self.db, base / "invites.json")
+        class TestHandler(Handler):
+            db_path = self.db
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), TestHandler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}"
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join()
+        self.tmp.cleanup()
+
+    def request(self, method, path, code=None, data=None):
+        headers = {}
+        if code:
+            headers["Authorization"] = f"Bearer {code}"
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(data).encode()
+        req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            return error.code, json.load(error)
+
+    def test_login_and_mutual_interest(self):
+        code = self.codes["you"]
+        status, response = self.request("POST", "/api/session", data={"code": code})
+        self.assertEqual(status, 200)
+        self.assertEqual(response["me"]["id"], "you")
+        status, response = self.request("POST", "/api/likes/mira", code)
+        self.assertEqual(status, 200)
+        self.assertTrue(response["profile"]["matched"])
+        status, response = self.request("DELETE", "/api/likes/mira", code)
+        self.assertEqual(status, 200)
+        self.assertFalse(response["profile"]["matched"])
+
+    def test_friends_share_persistent_state_and_invalid_code_fails(self):
+        self.assertEqual(self.request("GET", "/api/profiles", "wrong")[0], 401)
+        self.request("POST", "/api/likes/friend2", self.codes["friend1"])
+        status, response = self.request("POST", "/api/likes/friend1", self.codes["friend2"])
+        self.assertEqual(status, 200)
+        self.assertTrue(response["profile"]["matched"])
+        with connect(self.db) as con:
+            count = con.execute("SELECT COUNT(*) FROM likes WHERE from_id='friend1' AND to_id='friend2'").fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_profile_validation(self):
+        code = self.codes["you"]
+        status, _ = self.request("PUT", "/api/me", code, {"name": "", "age": 17,
+            "interests": "Книги", "communication": "Текст", "firstMeeting": "Кафе"})
+        self.assertEqual(status, 400)
+        status, response = self.request("PUT", "/api/me", code, {"name": "Новый участник", "age": 23,
+            "interests": "Книги", "communication": "Текст", "firstMeeting": "Кафе"})
+        self.assertEqual(status, 200)
+        self.assertEqual(response["me"]["name"], "Новый участник")
+        self.assertEqual(self.request("GET", "/api/me", code)[1]["me"]["name"], "Новый участник")
+
+
+if __name__ == "__main__":
+    unittest.main()

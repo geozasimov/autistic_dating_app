@@ -15,69 +15,134 @@ import androidx.compose.ui.unit.dp
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefs = getSharedPreferences("demo_likes", MODE_PRIVATE)
+        val prefs = getSharedPreferences("connection", MODE_PRIVATE)
         setContent {
-            var likedIds by remember { mutableStateOf(prefs.getStringSet("liked", emptySet())?.toSet() ?: emptySet()) }
-            var selected by remember { mutableStateOf<Profile?>(null) }
+            var server by remember { mutableStateOf(prefs.getString("server", "") ?: "") }
+            var code by remember { mutableStateOf(prefs.getString("code", "") ?: "") }
+            var connected by remember { mutableStateOf(false) }
+            var me by remember { mutableStateOf<RemoteProfile?>(null) }
+            var profiles by remember { mutableStateOf<List<RemoteProfile>>(emptyList()) }
+            var selectedId by remember { mutableStateOf<String?>(null) }
+            var error by remember { mutableStateOf("") }
+            var busy by remember { mutableStateOf(false) }
             var showIntro by remember { mutableStateOf(false) }
-            MaterialTheme(colorScheme = lightColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize()) {
+            var editing by remember { mutableStateOf(false) }
+            var name by remember { mutableStateOf("") }
+            var age by remember { mutableStateOf("") }
+            var interests by remember { mutableStateOf("") }
+            var communication by remember { mutableStateOf("") }
+            var firstMeeting by remember { mutableStateOf("") }
+
+            fun runRequest(work: () -> Unit) {
+                busy = true
+                error = ""
+                Thread {
+                    try { work() } catch (e: Exception) {
+                        runOnUiThread { error = e.message ?: "Нет связи с сервером" }
+                    } finally { runOnUiThread { busy = false } }
+                }.start()
+            }
+            fun client() = ApiClient(server.trim(), code.trim())
+            fun connect() = runRequest {
+                val api = client()
+                val self = api.login()
+                val list = api.profiles()
+                runOnUiThread {
+                    me = self; profiles = list; connected = true; editing = false
+                    prefs.edit().putString("server", server.trim()).putString("code", code.trim()).apply()
+                }
+            }
+            fun refresh() = runRequest {
+                val list = client().profiles()
+                runOnUiThread { profiles = list }
+            }
+
+            MaterialTheme {
+                Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState())) {
                         Text("На своей волне", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(8.dp))
                         Text("Знакомства в удобном темпе", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(12.dp))
-                        Text("Демо-прототип. Все профили вымышлены. Диагноз указывать не требуется.")
-                        Spacer(Modifier.height(20.dp))
-                        if (selected == null) {
-                            Text("Знакомства", style = MaterialTheme.typography.headlineSmall)
-                            demoProfiles.forEach { profile ->
+                        if (!connected) {
+                            Text("Введите адрес общего сервера и личный код приглашения.")
+                            Spacer(Modifier.height(12.dp))
+                            OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера") },
+                                placeholder = { Text("https://адрес.trycloudflare.com") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(code, { code = it }, label = { Text("Код приглашения") },
+                                modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = { connect() }, enabled = !busy && server.isNotBlank() && code.isNotBlank()) { Text("Подключиться") }
+                            Spacer(Modifier.height(12.dp))
+                            Text("Демо для взрослых. Не вводите реальные личные данные.")
+                        } else {
+                            Text("Вы: ${me?.name ?: ""}")
+                            Row {
+                                TextButton(onClick = { refresh() }, enabled = !busy) { Text("Обновить") }
+                                TextButton(onClick = {
+                                    val self = me ?: return@TextButton
+                                    name = self.name; age = self.age.toString(); interests = self.interests
+                                    communication = self.communication; firstMeeting = self.firstMeeting
+                                    editing = true; selectedId = null
+                                }) { Text("Моя анкета") }
+                                TextButton(onClick = { connected = false; selectedId = null; editing = false }) { Text("Сменить вход") }
+                            }
+                            if (editing) {
+                                Text("Редактировать анкету", style = MaterialTheme.typography.titleLarge)
+                                OutlinedTextField(name, { name = it }, label = { Text("Имя") }, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(age, { age = it }, label = { Text("Возраст, 18+") }, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(interests, { interests = it }, label = { Text("Интересы") }, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(communication, { communication = it }, label = { Text("Как удобно общаться") }, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(firstMeeting, { firstMeeting = it }, label = { Text("Первая встреча") }, modifier = Modifier.fillMaxWidth())
                                 Spacer(Modifier.height(12.dp))
-                                ElevatedCard(Modifier.fillMaxWidth()) {
-                                    Column(Modifier.padding(16.dp)) {
-                                        Text("${profile.name}, ${profile.age}", style = MaterialTheme.typography.titleLarge)
-                                        Text(profile.interests)
-                                        Spacer(Modifier.height(8.dp))
-                                        Text("Общение: ${profile.communication}")
-                                        Text("Первая встреча: ${profile.firstMeeting}")
-                                        Spacer(Modifier.height(12.dp))
-                                        Button(onClick = { selected = profile; showIntro = false }) { Text("Открыть профиль") }
+                                Button(onClick = {
+                                    val self = me ?: return@Button
+                                    runRequest {
+                                        val updated = client().updateMe(self.copy(name = name, age = age.toIntOrNull() ?: 0,
+                                            interests = interests, communication = communication, firstMeeting = firstMeeting))
+                                        runOnUiThread { me = updated; editing = false }
+                                    }
+                                }, enabled = !busy) { Text("Сохранить") }
+                                TextButton(onClick = { editing = false }) { Text("Отмена") }
+                            } else if (selectedId == null) {
+                                Text("Анкеты", style = MaterialTheme.typography.headlineSmall)
+                                profiles.forEach { p ->
+                                    Spacer(Modifier.height(10.dp))
+                                    ElevatedCard(Modifier.fillMaxWidth()) {
+                                        Column(Modifier.padding(16.dp)) {
+                                            Text("${p.name}, ${p.age}", style = MaterialTheme.typography.titleLarge)
+                                            Text(p.interests)
+                                            if (p.matched) Text("Взаимный интерес")
+                                            Button(onClick = { selectedId = p.id; showIntro = false }) { Text("Открыть профиль") }
+                                        }
                                     }
                                 }
-                            }
-                        } else {
-                            val profile = selected!!
-                            TextButton(onClick = { selected = null; showIntro = false }) { Text("← К списку") }
-                            Text("${profile.name}, ${profile.age}", style = MaterialTheme.typography.headlineSmall)
-                            Spacer(Modifier.height(8.dp))
-                            Text("Интересы: ${profile.interests}")
-                            Text("Как удобно общаться: ${profile.communication}")
-                            Text("Первая встреча: ${profile.firstMeeting}")
-                            Spacer(Modifier.height(16.dp))
-                            if (profile.id !in likedIds) {
-                                Button(onClick = {
-                                    likedIds = MatchRules.like(likedIds, profile.id)
-                                    prefs.edit().putStringSet("liked", likedIds).apply()
-                                }) { Text("Мне интересно") }
-                            } else if (MatchRules.canOpenChat(profile, likedIds)) {
-                                Text("Взаимный интерес!", style = MaterialTheme.typography.titleLarge)
-                                Spacer(Modifier.height(8.dp))
-                                Button(onClick = { showIntro = true }) { Text("Подсказка для первого сообщения") }
-                                if (showIntro) {
-                                    Spacer(Modifier.height(12.dp))
-                                    Text("Привет, ${profile.name}! Мне тоже интересно ${profile.interests.substringBefore(',').lowercase()}. Хочешь немного пообщаться здесь в удобном темпе?")
-                                    Text("Это только пример. Отправка сообщений в демо недоступна.")
-                                }
                             } else {
-                                Text("Интерес сохранён. Если он станет взаимным, здесь появится возможность начать общение.")
+                                val p = profiles.find { it.id == selectedId }
+                                TextButton(onClick = { selectedId = null; showIntro = false }) { Text("← К списку") }
+                                if (p != null) {
+                                    Text("${p.name}, ${p.age}", style = MaterialTheme.typography.headlineSmall)
+                                    Text("Интересы: ${p.interests}")
+                                    Text("Общение: ${p.communication}")
+                                    Text("Первая встреча: ${p.firstMeeting}")
+                                    Spacer(Modifier.height(12.dp))
+                                    Button(onClick = {
+                                        runRequest {
+                                            val updated = client().like(p.id, !p.likedByMe)
+                                            runOnUiThread { profiles = profiles.map { if (it.id == p.id) updated else it }; showIntro = false }
+                                        }
+                                    }, enabled = !busy) { Text(if (p.likedByMe) "Убрать интерес" else "Мне интересно") }
+                                    if (p.matched) {
+                                        Text("Взаимный интерес!", style = MaterialTheme.typography.titleLarge)
+                                        TextButton(onClick = { showIntro = true }) { Text("Подсказка первого сообщения") }
+                                        if (showIntro) Text("Привет, ${p.name}! Мне интересны ${p.interests.lowercase()}. Хочешь пообщаться в удобном для нас темпе?")
+                                    } else if (p.likedByMe) Text("Интерес сохранён. Другой участник ещё не ответил.")
+                                }
                             }
-                            Spacer(Modifier.height(16.dp))
-                            TextButton(onClick = {
-                                likedIds = likedIds - profile.id
-                                prefs.edit().putStringSet("liked", likedIds).apply()
-                                showIntro = false
-                            }) { Text("Убрать интерес") }
                         }
+                        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
