@@ -195,6 +195,7 @@ class MainActivity : ComponentActivity() {
                                 )
                                 page == Page.FEED -> {
                                     val available = profiles.filter { !it.likedByMe && it.id !in seen }
+                                        .sortedBy { when (it.id) { "mira" -> 0; "alex" -> 1; "sasha" -> 2; else -> 3 } }
                                     Column(Modifier.fillMaxSize().padding(16.dp)) {
                                         if (matchName.isNotBlank()) {
                                             ElevatedCard(Modifier.fillMaxWidth(), colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFFE7E0FF))) {
@@ -205,7 +206,8 @@ class MainActivity : ComponentActivity() {
                                             }
                                             Spacer(Modifier.height(12.dp))
                                         }
-                                        Text("${profiles.size - available.size + 1} / ${profiles.size}", style = MaterialTheme.typography.labelLarge)
+                                        Text("${minOf(profiles.size, profiles.size - available.size + 1)} / ${profiles.size}",
+                                            style = MaterialTheme.typography.labelLarge)
                                         Spacer(Modifier.height(8.dp))
                                         if (available.isEmpty()) {
                                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
