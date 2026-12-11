@@ -170,6 +170,7 @@ class MainActivity : ComponentActivity() {
             var selectedChat by remember { mutableStateOf<RemoteProfile?>(null) }
             var page by remember { mutableStateOf(Page.FEED) }
             var seen by remember { mutableStateOf<Set<String>>(emptySet()) }
+            var matchId by remember { mutableStateOf("") }
             var matchName by remember { mutableStateOf("") }
             var error by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
@@ -355,7 +356,11 @@ class MainActivity : ComponentActivity() {
                                         profilesCount = profiles.size,
                                         available = available,
                                         matchName = matchName,
-                                        onOpenMatch = { page = Page.CHATS; matchName = "" },
+                                        onOpenMatch = {
+                                            chats.find { it.profile.id == matchId }?.let { openChat(it.profile) }
+                                                ?: run { page = Page.CHATS }
+                                            matchName = ""
+                                        },
                                         onReset = {
                                             seen = emptySet()
                                             request { profiles = withContext(Dispatchers.IO) { api().profiles() } }
@@ -366,6 +371,7 @@ class MainActivity : ComponentActivity() {
                                                 val updated = withContext(Dispatchers.IO) { api().like(person.id, true) }
                                                 profiles = profiles.map { if (it.id == person.id) updated else it }
                                                 if (updated.matched) {
+                                                    matchId = updated.id
                                                     matchName = updated.name
                                                     chats = withContext(Dispatchers.IO) { api().chats() }
                                                 }
@@ -496,7 +502,7 @@ private fun LoginScreen(
 private fun BrandLockup() {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Surface(shape = RoundedCornerShape(16.dp), color = deepTeal, modifier = Modifier.size(58.dp)) {
-            Box(contentAlignment = Alignment.Center) { Text("АД", color = Color.White, fontWeight = FontWeight.Black, fontSize = 20.sp) }
+            Box(contentAlignment = Alignment.Center) { Text("∞", color = Color.White, fontWeight = FontWeight.Black, fontSize = 32.sp) }
         }
         Column {
             Text("АутиДейт", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Black)
@@ -518,7 +524,7 @@ private fun AppHeader(page: Page) {
     Surface(color = Color.White, shadowElevation = 1.dp) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = RoundedCornerShape(12.dp), color = softTeal, modifier = Modifier.size(42.dp)) {
-                Box(contentAlignment = Alignment.Center) { Text("АД", color = deepTeal, fontWeight = FontWeight.Black) }
+                Box(contentAlignment = Alignment.Center) { Text("∞", color = deepTeal, fontWeight = FontWeight.Black) }
             }
             Spacer(Modifier.width(12.dp))
             Column {
@@ -580,9 +586,9 @@ private fun FeedScreen(
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Взаимный интерес", color = nightInk, fontWeight = FontWeight.Bold)
-                        Text("С $matchName можно открыть чат.", color = secondaryText)
+                        Text("Совпадение · $matchName", color = secondaryText)
                     }
-                    Button(onClick = onOpenMatch, shape = RoundedCornerShape(14.dp)) { Text("Открыть чат") }
+                    Button(onClick = onOpenMatch, enabled = enabled, shape = RoundedCornerShape(14.dp)) { Text("Открыть чат") }
                 }
             }
         }
@@ -602,7 +608,7 @@ private fun FeedScreen(
                 Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Все анкеты просмотрены", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Bold)
                     Text("Можно остановиться или начать просмотр заново — выбор за вами.", color = secondaryText)
-                    OutlinedButton(onClick = onReset) { Text("Начать сначала") }
+                    OutlinedButton(onClick = onReset, enabled = enabled) { Text("Начать сначала") }
                 }
             }
         } else {
@@ -658,6 +664,7 @@ private fun SwipeProfile(me: RemoteProfile, photos: Boolean, swipes: Boolean, pe
                     if (shared.isNotEmpty()) Surface(color = softTeal, shape = RoundedCornerShape(14.dp)) {
                         Text("Общие интересы · " + shared.joinToString(), Modifier.padding(12.dp), color = deepTeal)
                     }
+                    if (person.purpose.isNotBlank()) PreferenceLine("Цель знакомства", person.purpose)
                     PreferenceLine("Общение", person.communication)
                     PreferenceLine("Первая встреча", person.firstMeeting)
                     if (person.replyPace.isNotBlank()) PreferenceLine("Темп ответов", person.replyPace)
@@ -801,6 +808,7 @@ private fun ProfileEditor(
     onSave: (RemoteProfile) -> Unit,
     onLogout: () -> Unit
 ) {
+    var purpose by rememberSaveable(me.id) { mutableStateOf(me.purpose) }
     var name by rememberSaveable(me.id) { mutableStateOf(me.name) }
     var age by rememberSaveable(me.id) { mutableStateOf(me.age.toString()) }
     var interests by rememberSaveable(me.id) { mutableStateOf(me.interests) }
@@ -819,6 +827,8 @@ private fun ProfileEditor(
                 Text("О вас", style = MaterialTheme.typography.labelLarge, color = deepTeal, fontWeight = FontWeight.Bold)
                 OutlinedTextField(name, { name = it }, label = { Text("Имя") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 OutlinedTextField(age, { age = it }, label = { Text("Возраст, 18+") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(purpose, { purpose = it.take(120) }, label = { Text("Цель знакомства · по желанию") },
+                    supportingText = { Text("Дружба, отношения или пока просто общение") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(interests, { interests = it }, label = { Text("Интересы") }, supportingText = { Text("Например: книги, музыка, растения") }, modifier = Modifier.fillMaxWidth())
             }
         }
@@ -845,8 +855,18 @@ private fun ProfileEditor(
         Option("Свайпы в ленте", swipes) { setOption("swipes", it) }
         Option("Отправлять отметки о прочтении", receipts) { setOption("receipts", it) }
         Text("Если отключить отметки, у собеседника не появится «прочитано».", color = secondaryText)
+        val problem = when {
+            name.trim().length !in 1..60 -> "Укажите имя до 60 знаков"
+            (age.toIntOrNull() ?: 0) !in 18..100 -> "Укажите возраст от 18 до 100 лет"
+            listOf(interests, communication, meeting).any { it.trim().length !in 1..200 } ->
+                "Заполните интересы, общение и формат встречи. До 200 знаков в каждом поле"
+            pace.length > 120 || sensory.length > 120 -> "Темп и обстановка — до 120 знаков в каждом поле"
+            else -> null
+        }
+        if (problem != null) Text(problem, color = danger)
         Button(
-            onClick = { onSave(me.copy(name = name, age = age.toIntOrNull() ?: 0, interests = interests, communication = communication, firstMeeting = meeting, replyPace = pace, sensoryPreferences = sensory)) },
+            enabled = problem == null,
+            onClick = { onSave(me.copy(purpose = purpose, name = name, age = age.toIntOrNull() ?: 0, interests = interests, communication = communication, firstMeeting = meeting, replyPace = pace, sensoryPreferences = sensory)) },
             modifier = Modifier.fillMaxWidth().height(52.dp),
             shape = RoundedCornerShape(16.dp)
         ) { Text("Сохранить анкету") }

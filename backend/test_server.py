@@ -139,6 +139,17 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/me", code)[1]["me"]["name"], "Новый участник")
         self.assertEqual(self.request("GET", "/api/me", code)[1]["me"]["replyPace"], "Отвечаю вечером")
 
+    def test_optional_purpose(self):
+        user = self.codes["you"]
+        data = self.request("GET", "/api/me", user)[1]["me"]
+        self.assertEqual(data["purpose"], "")
+        data["purpose"] = "Дружба"
+        self.assertEqual(self.request("PUT", "/api/me", user, data)[0], 200)
+        profiles = self.request("GET", "/api/profiles", self.codes["friend1"])[1]["profiles"]
+        self.assertEqual(next(p for p in profiles if p["id"] == "you")["purpose"], "Дружба")
+        data["purpose"] = "x" * 121
+        self.assertEqual(self.request("PUT", "/api/me", user, data)[0], 400)
+
     def test_existing_database_is_migrated(self):
         old = Path(self.tmp.name) / "old.sqlite3"
         con = sqlite3.connect(old)

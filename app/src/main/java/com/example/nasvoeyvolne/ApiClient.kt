@@ -9,7 +9,7 @@ data class RemoteProfile(
     val id: String, val name: String, val age: Int, val interests: String,
     val communication: String, val firstMeeting: String,
     val replyPace: String = "", val sensoryPreferences: String = "",
-    val likedByMe: Boolean = false, val matched: Boolean = false
+    val likedByMe: Boolean = false, val matched: Boolean = false, val purpose: String = ""
 )
 
 data class ChatMessage(
@@ -28,7 +28,7 @@ private fun JSONObject.toProfile() = RemoteProfile(
     getString("id"), getString("name"), getInt("age"), getString("interests"),
     getString("communication"), getString("firstMeeting"),
     optString("replyPace"), optString("sensoryPreferences"),
-    optBoolean("likedByMe"), optBoolean("matched")
+    optBoolean("likedByMe"), optBoolean("matched"), optString("purpose")
 )
 
 class ApiClient(private val baseUrl: String, private val code: String) {
@@ -95,7 +95,7 @@ class ApiClient(private val baseUrl: String, private val code: String) {
         } finally { connection.disconnect() }
     }
     fun updateMe(me: RemoteProfile): RemoteProfile = call("PUT", "/api/me", JSONObject()
-        .put("name", me.name).put("age", me.age).put("interests", me.interests)
+        .put("purpose", me.purpose).put("name", me.name).put("age", me.age).put("interests", me.interests)
         .put("communication", me.communication).put("firstMeeting", me.firstMeeting)
         .put("replyPace", me.replyPace).put("sensoryPreferences", me.sensoryPreferences)
     ).getJSONObject("me").toProfile()

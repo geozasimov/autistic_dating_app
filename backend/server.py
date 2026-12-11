@@ -75,6 +75,8 @@ def init_db(db=DB, invites=INVITES):
         if "share_read" not in {r[1] for r in con.execute("PRAGMA table_info(messages)")}:
             con.execute("ALTER TABLE messages ADD COLUMN share_read INTEGER NOT NULL DEFAULT 1")
         columns = {r[1] for r in con.execute("PRAGMA table_info(profiles)")}
+        if "purpose" not in columns:
+            con.execute("ALTER TABLE profiles ADD COLUMN purpose TEXT NOT NULL DEFAULT ''")
         if "reply_pace" not in columns:
             con.execute("ALTER TABLE profiles ADD COLUMN reply_pace TEXT NOT NULL DEFAULT ''")
         if "sensory_preferences" not in columns:
@@ -103,7 +105,7 @@ def profile(row):
     return {"id": row["id"], "name": row["name"], "age": row["age"],
             "interests": row["interests"], "communication": row["communication"],
             "firstMeeting": row["first_meeting"], "replyPace": row["reply_pace"],
-            "sensoryPreferences": row["sensory_preferences"]}
+            "purpose": row["purpose"], "sensoryPreferences": row["sensory_preferences"]}
 
 
 def authenticate(con, code):
@@ -210,14 +212,17 @@ class Handler(BaseHTTPRequestHandler):
                     current = con.execute("SELECT * FROM profiles WHERE id=?", (user,)).fetchone()
                     pace = str(data.get("replyPace", current["reply_pace"])).strip()
                     sensory = str(data.get("sensoryPreferences", current["sensory_preferences"])).strip()
+                    purpose = data.get("purpose", current["purpose"])
+                    if not isinstance(purpose, str) or len(purpose.strip()) > 120:
+                        raise ValueError("Invalid purpose")
                     age = data.get("age")
                     if not (1 <= len(name) <= 60 and 1 <= len(interests) <= 200 and
                             1 <= len(communication) <= 200 and 1 <= len(meeting) <= 200 and
                             len(pace) <= 120 and len(sensory) <= 120 and
                             type(age) is int and 18 <= age <= 100):
                         return self.respond(400, {"error": "Заполните все поля; возраст от 18 до 100 лет"})
-                    con.execute("UPDATE profiles SET name=?,age=?,interests=?,communication=?,first_meeting=?,reply_pace=?,sensory_preferences=? WHERE id=?",
-                                (name, age, interests, communication, meeting, pace, sensory, user))
+                    con.execute("UPDATE profiles SET name=?,age=?,interests=?,communication=?,first_meeting=?,reply_pace=?,sensory_preferences=?,purpose=? WHERE id=?",
+                                (name, age, interests, communication, meeting, pace, sensory, purpose.strip(), user))
                     return self.respond(200, {"me": profile(con.execute("SELECT * FROM profiles WHERE id=?", (user,)).fetchone())})
                 if path == "/api/profiles" and method == "GET":
                     return self.respond(200, {"profiles": profiles_for(con, user)})
