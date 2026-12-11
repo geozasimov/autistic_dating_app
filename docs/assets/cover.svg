@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc">
-  <title id="title">На своей волне</title>
-  <desc id="desc">Знакомства в удобном темпе</desc>
+  <title id="title">АутиДейт</title>
+  <desc id="desc">Понятные знакомства в удобном темпе</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#101A35"/>
@@ -25,8 +25,8 @@
     <circle cx="148" cy="-20" r="4" fill="#A6A7FF"/>
     <circle cx="159" cy="101" r="6" fill="#82DCD2" opacity=".7"/>
   </g>
-  <text x="78" y="137" fill="#F7F9FF" font-family="Arial, sans-serif" font-size="58" font-weight="700">На своей волне</text>
-  <text x="81" y="192" fill="#BFD0EC" font-family="Arial, sans-serif" font-size="24">Знакомства в удобном темпе</text>
+  <text x="78" y="137" fill="#F7F9FF" font-family="Arial, sans-serif" font-size="58" font-weight="700">АутиДейт</text>
+  <text x="81" y="192" fill="#BFD0EC" font-family="Arial, sans-serif" font-size="24">Понятные знакомства в удобном темпе</text>
   <rect x="80" y="232" width="318" height="42" rx="21" fill="#82DCD2" opacity=".14" stroke="#82DCD2" stroke-opacity=".55"/>
   <text x="106" y="260" fill="#B4F1EA" font-family="Arial, sans-serif" font-size="16" font-weight="600">Ясно. Спокойно. По согласию.</text>
 </svg>

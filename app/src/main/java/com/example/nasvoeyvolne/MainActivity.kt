@@ -1,27 +1,70 @@
 package com.example.nasvoeyvolne
 
-import android.os.Bundle
-import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import java.io.ByteArrayOutputStream
+import android.net.Uri
+import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Divider
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Typography
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,15 +78,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 
-private val ink = Color(0xFF20233B)
-private val violet = Color(0xFF6D5BD0)
-private val pale = Color(0xFFF7F5FF)
+private val nightInk = Color(0xFF17333A)
+private val deepTeal = Color(0xFF246B6A)
+private val pageBackground = Color(0xFFF2F7F5)
+private val softTeal = Color(0xFFDCEDE9)
+private val softApricot = Color(0xFFFFE9C7)
+private val softBlue = Color(0xFFE3ECF8)
+private val border = Color(0xFFC9DCD8)
+private val secondaryText = Color(0xFF52666B)
+private val danger = Color(0xFF9B3F3F)
+private val autiTypography = Typography().run {
+    copy(
+        bodyLarge = bodyLarge.copy(fontSize = 18.sp, lineHeight = 27.sp),
+        bodyMedium = bodyMedium.copy(fontSize = 16.sp, lineHeight = 24.sp),
+        titleLarge = titleLarge.copy(fontSize = 23.sp, lineHeight = 29.sp),
+        headlineSmall = headlineSmall.copy(fontSize = 28.sp, lineHeight = 34.sp),
+        labelLarge = labelLarge.copy(fontSize = 16.sp, lineHeight = 21.sp)
+    )
+}
 
 private fun photoId(id: String): Int? = when (id) {
     "mira" -> R.drawable.mira
@@ -53,6 +113,27 @@ private fun photoId(id: String): Int? = when (id) {
 }
 
 private enum class Page { FEED, CHATS, PROFILE }
+
+private object AutiDateTheme {
+    @Composable
+    fun Content(content: @Composable () -> Unit) {
+        MaterialTheme(
+            colorScheme = lightColorScheme(
+                primary = deepTeal,
+                onPrimary = Color.White,
+                secondary = softApricot,
+                background = pageBackground,
+                onBackground = nightInk,
+                surface = Color.White,
+                onSurface = nightInk,
+                outline = border,
+                error = danger
+            ),
+            typography = autiTypography,
+            content = content
+        )
+    }
+}
 
 class MainActivity : ComponentActivity() {
     private fun preparePhoto(uri: Uri): ByteArray {
@@ -88,17 +169,23 @@ class MainActivity : ComponentActivity() {
             var busy by remember { mutableStateOf(false) }
             var draft by remember { mutableStateOf("") }
             var photoVersion by remember { mutableIntStateOf(0) }
+            var reducedMotion by remember { mutableStateOf(prefs.getBoolean("reducedMotion", true)) }
             val scope = rememberCoroutineScope()
+
             fun api() = ApiClient(server.trim(), code.trim())
             fun request(block: suspend () -> Unit) {
                 scope.launch {
-                    busy = true; error = ""
+                    busy = true
+                    error = ""
                     try { block() } catch (e: Exception) { error = e.message ?: "Нет связи с сервером" }
                     finally { busy = false }
                 }
             }
             fun openChat(peer: RemoteProfile) {
-                selectedChat = peer; page = Page.CHATS; draft = ""; messages = emptyList()
+                selectedChat = peer
+                page = Page.CHATS
+                draft = ""
+                messages = emptyList()
             }
             val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
                 if (uri != null) request {
@@ -121,126 +208,309 @@ class MainActivity : ComponentActivity() {
                             }
                             chats = withContext(Dispatchers.IO) { current.chats() }
                         }
-                    } catch (e: Exception) { error = e.message ?: "Не удалось обновить чат" }
+                    } catch (e: Exception) { error = e.message ?: "Не удалось обновить данные" }
                     delay(3500)
                 }
             }
 
-            MaterialTheme(colorScheme = lightColorScheme(primary = violet, background = pale, surface = Color.White)) {
+            AutiDateTheme.Content {
                 if (me == null) {
-                    Column(Modifier.fillMaxSize().background(pale).padding(24.dp), verticalArrangement = Arrangement.Center) {
-                        Text("На своей волне", style = MaterialTheme.typography.headlineLarge, color = ink, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(8.dp))
-                        Text("Знакомства в удобном темпе", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(28.dp))
-                        OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера") },
-                            placeholder = { Text("https://адрес.trycloudflare.com") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        Spacer(Modifier.height(12.dp))
-                        OutlinedTextField(code, { code = it }, label = { Text("Личный код приглашения") },
-                            modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        Spacer(Modifier.height(20.dp))
-                        Button(onClick = { request {
-                            val client = api()
-                            val self = withContext(Dispatchers.IO) { client.login() }
-                            val list = withContext(Dispatchers.IO) { client.profiles() }
-                            me = self; profiles = list; chats = withContext(Dispatchers.IO) { client.chats() }
-                            prefs.edit().putString("server", server.trim()).putString("code", code.trim()).apply()
-                        } }, enabled = !busy && server.isNotBlank() && code.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                            Text("Подключиться")
+                    LoginScreen(
+                        server = server,
+                        code = code,
+                        busy = busy,
+                        error = error,
+                        onServerChange = { server = it },
+                        onCodeChange = { code = it },
+                        onLogin = {
+                            request {
+                                val client = api()
+                                val self = withContext(Dispatchers.IO) { client.login() }
+                                val list = withContext(Dispatchers.IO) { client.profiles() }
+                                me = self
+                                profiles = list
+                                chats = withContext(Dispatchers.IO) { client.chats() }
+                                prefs.edit().putString("server", server.trim()).putString("code", code.trim()).apply()
+                            }
                         }
-                        Spacer(Modifier.height(16.dp))
-                        Text("Демо для взрослых. Не вводите реальные личные данные.", style = MaterialTheme.typography.bodySmall)
-                        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                    }
+                    )
                 } else {
                     Scaffold(
+                        containerColor = pageBackground,
                         topBar = {
-                            Column(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 20.dp, vertical = 12.dp)) {
-                                if (selectedChat != null) {
-                                    TextButton(onClick = { selectedChat = null; messages = emptyList() }) { Text("← Все чаты") }
-                                    Text(selectedChat!!.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ink)
-                                    Text("Можно отвечать в своём темпе", style = MaterialTheme.typography.bodySmall)
-                                } else {
-                                    Text("На своей волне", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ink)
-                                    Text(when (page) { Page.FEED -> "Лента знакомств"; Page.CHATS -> "Ваши чаты"; Page.PROFILE -> "Моя анкета" },
-                                        style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
+                            if (selectedChat == null) AppHeader(page) else ChatHeader(
+                                peer = selectedChat!!,
+                                onBack = { selectedChat = null; messages = emptyList() }
+                            )
                         },
                         bottomBar = {
-                            if (selectedChat == null) NavigationBar {
-                                NavigationBarItem(page == Page.FEED, { page = Page.FEED }, icon = { Text("♡") }, label = { Text("Лента") })
-                                NavigationBarItem(page == Page.CHATS, { page = Page.CHATS }, icon = { Text("✉") }, label = { Text("Чаты") })
-                                NavigationBarItem(page == Page.PROFILE, { page = Page.PROFILE }, icon = { Text("◯") }, label = { Text("Анкета") })
+                            if (selectedChat == null) {
+                                NavigationBar(containerColor = Color.White, modifier = Modifier.navigationBarsPadding()) {
+                                    NavigationBarItem(
+                                        selected = page == Page.FEED,
+                                        onClick = { page = Page.FEED },
+                                        icon = { Text("01", fontWeight = FontWeight.Bold) },
+                                        label = { Text("Лента") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = page == Page.CHATS,
+                                        onClick = { page = Page.CHATS },
+                                        icon = { Text("02", fontWeight = FontWeight.Bold) },
+                                        label = { Text("Чаты") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = page == Page.PROFILE,
+                                        onClick = { page = Page.PROFILE },
+                                        icon = { Text("03", fontWeight = FontWeight.Bold) },
+                                        label = { Text("Моя анкета") }
+                                    )
+                                }
                             }
                         }
                     ) { padding ->
-                        Column(Modifier.fillMaxSize().padding(padding).background(pale)) {
-                            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.fillMaxWidth().padding(12.dp))
+                        Column(Modifier.fillMaxSize().padding(padding)) {
+                            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = deepTeal)
+                            if (error.isNotBlank()) ErrorBanner(error)
                             when {
                                 selectedChat != null -> Conversation(
-                                    peer = selectedChat!!, myId = me!!.id, messages = messages, draft = draft,
-                                    onDraft = { draft = it.take(1000) }, onSend = {
+                                    peer = selectedChat!!,
+                                    myId = me!!.id,
+                                    messages = messages,
+                                    draft = draft,
+                                    reducedMotion = reducedMotion,
+                                    onDraft = { draft = it.take(1000) },
+                                    onSend = {
                                         val peer = selectedChat ?: return@Conversation
                                         val text = draft.trim()
                                         if (text.isNotEmpty()) request {
                                             val sent = withContext(Dispatchers.IO) { api().sendMessage(peer.id, text) }
-                                            messages = messages + sent; draft = ""
+                                            messages = messages + sent
+                                            draft = ""
                                             chats = withContext(Dispatchers.IO) { api().chats() }
                                         }
-                                    }, enabled = !busy
+                                    },
+                                    enabled = !busy
                                 )
                                 page == Page.FEED -> {
                                     val available = profiles.filter { !it.likedByMe && it.id !in seen }
                                         .sortedBy { when (it.id) { "mira" -> 0; "alex" -> 1; "sasha" -> 2; else -> 3 } }
-                                    Column(Modifier.fillMaxSize().padding(16.dp)) {
-                                        if (matchName.isNotBlank()) {
-                                            ElevatedCard(Modifier.fillMaxWidth(), colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFFE7E0FF))) {
-                                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    Text("Взаимная симпатия с $matchName!", modifier = Modifier.weight(1f))
-                                                    TextButton(onClick = { page = Page.CHATS; matchName = "" }) { Text("В чат") }
+                                    FeedScreen(
+                                        profilesCount = profiles.size,
+                                        available = available,
+                                        matchName = matchName,
+                                        onOpenMatch = { page = Page.CHATS; matchName = "" },
+                                        onReset = {
+                                            seen = emptySet()
+                                            request { profiles = withContext(Dispatchers.IO) { api().profiles() } }
+                                        },
+                                        onSkip = { person -> seen = seen + person.id },
+                                        onLike = { person ->
+                                            request {
+                                                val updated = withContext(Dispatchers.IO) { api().like(person.id, true) }
+                                                profiles = profiles.map { if (it.id == person.id) updated else it }
+                                                seen = seen + person.id
+                                                if (updated.matched) {
+                                                    matchName = updated.name
+                                                    chats = withContext(Dispatchers.IO) { api().chats() }
                                                 }
                                             }
-                                            Spacer(Modifier.height(12.dp))
-                                        }
-                                        Text("${minOf(profiles.size, profiles.size - available.size + 1)} / ${profiles.size}",
-                                            style = MaterialTheme.typography.labelLarge)
-                                        Spacer(Modifier.height(8.dp))
-                                        if (available.isEmpty()) {
-                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                    Text("Анкеты на сегодня просмотрены", style = MaterialTheme.typography.titleLarge)
-                                                    TextButton(onClick = { seen = emptySet(); request {
-                                                        profiles = withContext(Dispatchers.IO) { api().profiles() }
-                                                    } }) { Text("Посмотреть снова") }
-                                                }
-                                            }
-                                        } else {
-                                            val person = available.first()
-                                            SwipeProfile(person, api(), enabled = !busy,
-                                                onSkip = { seen = seen + person.id },
-                                                onLike = { request {
-                                                    val updated = withContext(Dispatchers.IO) { api().like(person.id, true) }
-                                                    profiles = profiles.map { if (it.id == person.id) updated else it }
-                                                    seen = seen + person.id
-                                                    if (updated.matched) { matchName = updated.name; chats = withContext(Dispatchers.IO) { api().chats() } }
-                                                } })
-                                        }
-                                    }
+                                        },
+                                        api = api(),
+                                        enabled = !busy
+                                    )
                                 }
-                                page == Page.CHATS -> ChatList(chats, api(), onOpen = { openChat(it) },
-                                    onRefresh = { request { chats = withContext(Dispatchers.IO) { api().chats() } } })
-                                else -> ProfileEditor(me!!, api(), photoVersion, onPickPhoto = { photoPicker.launch("image/*") }, onSave = { updated -> request {
-                                    me = withContext(Dispatchers.IO) { api().updateMe(updated) }
-                                } }, onLogout = { me = null; selectedChat = null; messages = emptyList() })
+                                page == Page.CHATS -> ChatList(
+                                    chats = chats,
+                                    api = api(),
+                                    onOpen = ::openChat,
+                                    onRefresh = { request { chats = withContext(Dispatchers.IO) { api().chats() } } }
+                                )
+                                else -> ProfileEditor(
+                                    me = me!!,
+                                    api = api(),
+                                    photoVersion = photoVersion,
+                                    reducedMotion = reducedMotion,
+                                    onReducedMotionChange = {
+                                        reducedMotion = it
+                                        prefs.edit().putBoolean("reducedMotion", it).apply()
+                                    },
+                                    onPickPhoto = { photoPicker.launch("image/*") },
+                                    onSave = { updated -> request { me = withContext(Dispatchers.IO) { api().updateMe(updated) } } },
+                                    onLogout = { me = null; selectedChat = null; messages = emptyList() }
+                                )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LoginScreen(
+    server: String,
+    code: String,
+    busy: Boolean,
+    error: String,
+    onServerChange: (String) -> Unit,
+    onCodeChange: (String) -> Unit,
+    onLogin: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().background(pageBackground).verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Spacer(Modifier.height(18.dp))
+        BrandLockup()
+        Text("Знакомства без угадываний", style = MaterialTheme.typography.headlineSmall, color = nightInk, fontWeight = FontWeight.Bold)
+        Text("АутиДейт помогает заранее сказать, как вам удобно общаться, и оставляет контроль у вас.", color = secondaryText)
+        Surface(shape = RoundedCornerShape(22.dp), color = softTeal, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Принципы приложения", style = MaterialTheme.typography.labelLarge, color = deepTeal, fontWeight = FontWeight.Bold)
+                PrincipleRow("01", "Можно отвечать позже")
+                PrincipleRow("02", "Можно не раскрывать диагноз")
+                PrincipleRow("03", "Можно остановить разговор")
+            }
+        }
+        Surface(shape = RoundedCornerShape(22.dp), color = Color.White, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Вход в демо", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = server,
+                    onValueChange = onServerChange,
+                    label = { Text("Адрес сервера") },
+                    placeholder = { Text("https://адрес.trycloudflare.com") },
+                    supportingText = { Text("Адрес выдаёт организатор демо.") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = onCodeChange,
+                    label = { Text("Личный код") },
+                    supportingText = { Text("У каждого участника свой код приглашения.") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = onLogin,
+                    enabled = !busy && server.isNotBlank() && code.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = deepTeal)
+                ) { Text("Войти в АутиДейт") }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = deepTeal)
+                if (error.isNotBlank()) ErrorBanner(error)
+            }
+        }
+        Text("Демо только для взрослых. Не вводите реальные личные данные.", color = secondaryText, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun BrandLockup() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Surface(shape = RoundedCornerShape(16.dp), color = deepTeal, modifier = Modifier.size(58.dp)) {
+            Box(contentAlignment = Alignment.Center) { Text("АД", color = Color.White, fontWeight = FontWeight.Black, fontSize = 20.sp) }
+        }
+        Column {
+            Text("АутиДейт", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Black)
+            Text("понятно · спокойно · по согласию", color = deepTeal, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun PrincipleRow(number: String, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(number, color = deepTeal, fontWeight = FontWeight.Bold, modifier = Modifier.width(28.dp))
+        Text(text, color = nightInk)
+    }
+}
+
+@Composable
+private fun AppHeader(page: Page) {
+    Surface(color = Color.White, shadowElevation = 1.dp) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(shape = RoundedCornerShape(12.dp), color = softTeal, modifier = Modifier.size(42.dp)) {
+                Box(contentAlignment = Alignment.Center) { Text("АД", color = deepTeal, fontWeight = FontWeight.Black) }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("АутиДейт", color = nightInk, fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleLarge)
+                Text(
+                    when (page) { Page.FEED -> "Лента без спешки"; Page.CHATS -> "Переписка в своём темпе"; Page.PROFILE -> "Ваши правила общения" },
+                    color = secondaryText,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatHeader(peer: RemoteProfile, onBack: () -> Unit) {
+    Surface(color = Color.White, shadowElevation = 1.dp) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+            TextButton(onClick = onBack) { Text("← Вернуться к чатам") }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(peer.name, style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Black)
+                Text("без правильной скорости ответа", color = secondaryText, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorBanner(error: String) {
+    Surface(color = Color(0xFFFFE4E1), modifier = Modifier.fillMaxWidth()) {
+        Text(error, color = danger, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+    }
+}
+
+@Composable
+private fun FeedScreen(
+    profilesCount: Int,
+    available: List<RemoteProfile>,
+    matchName: String,
+    onOpenMatch: () -> Unit,
+    onReset: () -> Unit,
+    onSkip: (RemoteProfile) -> Unit,
+    onLike: (RemoteProfile) -> Unit,
+    api: ApiClient,
+    enabled: Boolean
+) {
+    val viewed = (profilesCount - available.size).coerceAtLeast(0).coerceAtMost(profilesCount)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Surface(shape = RoundedCornerShape(20.dp), color = softBlue, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Сначала ясность", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Bold)
+                Text("У каждой анкеты видны интересы, темп ответов и комфортный формат встречи.", color = secondaryText)
+            }
+        }
+        if (matchName.isNotBlank()) {
+            Surface(shape = RoundedCornerShape(20.dp), color = softApricot, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Взаимный интерес", color = nightInk, fontWeight = FontWeight.Bold)
+                        Text("С $matchName можно открыть чат.", color = secondaryText)
+                    }
+                    Button(onClick = onOpenMatch, shape = RoundedCornerShape(14.dp)) { Text("Открыть чат") }
+                }
+            }
+        }
+        Text("Просмотрено $viewed из $profilesCount", color = secondaryText, style = MaterialTheme.typography.labelLarge)
+        if (available.isEmpty()) {
+            Surface(shape = RoundedCornerShape(22.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Все анкеты просмотрены", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Bold)
+                    Text("Можно остановиться или начать просмотр заново — выбор за вами.", color = secondaryText)
+                    OutlinedButton(onClick = onReset) { Text("Начать сначала") }
+                }
+            }
+        } else {
+            SwipeProfile(person = available.first(), api = api, enabled = enabled, onSkip = { onSkip(available.first()) }, onLike = { onLike(available.first()) })
         }
     }
 }
@@ -255,21 +525,19 @@ private fun Portrait(person: RemoteProfile, api: ApiClient, modifier: Modifier =
             remote = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
         } catch (_: Exception) { remote = null }
     }
-    if (picture != null) Image(painterResource(picture), contentDescription = "Фото: ${person.name}",
-        modifier = modifier, contentScale = ContentScale.Crop)
-    else if (remote != null) Image(remote!!, contentDescription = "Фото: ${person.name}",
-        modifier = modifier, contentScale = ContentScale.Crop)
-    else Box(modifier.background(Color(0xFFDCD5F6)), contentAlignment = Alignment.Center) {
-        Text(person.name.take(1).uppercase(), style = MaterialTheme.typography.headlineLarge, color = violet)
+    if (picture != null) Image(painterResource(picture), contentDescription = "Фото: ${person.name}", modifier = modifier, contentScale = ContentScale.Crop)
+    else if (remote != null) Image(remote!!, contentDescription = "Фото: ${person.name}", modifier = modifier, contentScale = ContentScale.Crop)
+    else Box(modifier.background(softTeal), contentAlignment = Alignment.Center) {
+        Text(person.name.take(1).uppercase(), style = MaterialTheme.typography.headlineSmall, color = deepTeal, fontWeight = FontWeight.Black)
     }
 }
 
 @Composable
 private fun SwipeProfile(person: RemoteProfile, api: ApiClient, enabled: Boolean, onSkip: () -> Unit, onLike: () -> Unit) {
     var drag by remember(person.id) { mutableFloatStateOf(0f) }
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ElevatedCard(
-            Modifier.fillMaxWidth().offset { IntOffset(drag.roundToInt(), 0) }
+            modifier = Modifier.fillMaxWidth().offset { IntOffset(drag.roundToInt(), 0) }
                 .pointerInput(person.id, enabled) {
                     if (enabled) detectHorizontalDragGestures(
                         onHorizontalDrag = { change, amount -> change.consume(); drag += amount },
@@ -278,56 +546,67 @@ private fun SwipeProfile(person: RemoteProfile, api: ApiClient, enabled: Boolean
                             drag = 0f
                         }
                     )
-                }, shape = RoundedCornerShape(24.dp)
+                },
+            shape = RoundedCornerShape(26.dp),
+            colors = CardDefaults.elevatedCardColors(containerColor = Color.White)
         ) {
             Column {
-                Portrait(person, api, Modifier.fillMaxWidth().height(300.dp))
-                Column(Modifier.padding(18.dp)) {
-                    Text("${person.name}, ${person.age}", style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold, color = ink)
-                    Text(person.interests, style = MaterialTheme.typography.titleMedium, color = violet)
-                    Spacer(Modifier.height(10.dp))
-                    Text("Общение: ${person.communication}")
-                    Text("Первая встреча: ${person.firstMeeting}")
-                    if (person.replyPace.isNotBlank()) Text("Темп ответов: ${person.replyPace}")
-                    if (person.sensoryPreferences.isNotBlank()) Text("Комфортно: ${person.sensoryPreferences}")
+                Portrait(person, api, Modifier.fillMaxWidth().height(280.dp))
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("ПРОФИЛЬ", color = deepTeal, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text("${person.name}, ${person.age}", style = MaterialTheme.typography.headlineSmall, color = nightInk, fontWeight = FontWeight.Black)
+                    Text(person.interests, color = deepTeal, fontWeight = FontWeight.Bold)
+                    Divider(color = border)
+                    PreferenceLine("Общение", person.communication)
+                    PreferenceLine("Первая встреча", person.firstMeeting)
+                    if (person.replyPace.isNotBlank()) PreferenceLine("Темп ответов", person.replyPace)
+                    if (person.sensoryPreferences.isNotBlank()) PreferenceLine("Комфортно", person.sensoryPreferences)
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = onSkip, enabled = enabled, modifier = Modifier.weight(1f)) { Text("Пропустить") }
-            Button(onClick = onLike, enabled = enabled, modifier = Modifier.weight(1f)) { Text("Нравится ♡") }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = onSkip, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Пропустить") }
+            Button(onClick = onLike, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Мне интересно") }
         }
-        Spacer(Modifier.height(8.dp))
-        Text("Листайте: влево — пропустить, вправо — нравится. Кнопки работают так же.",
-            style = MaterialTheme.typography.bodySmall)
+        Text("Свайп — необязательный жест. Кнопки всегда доступны.", color = secondaryText, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun PreferenceLine(title: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, color = secondaryText, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text(value, color = nightInk)
     }
 }
 
 @Composable
 private fun ChatList(chats: List<ChatPreview>, api: ApiClient, onOpen: (RemoteProfile) -> Unit, onRefresh: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Совпадения", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f), color = ink)
+            Column(Modifier.weight(1f)) {
+                Text("Взаимные симпатии", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Black)
+                Text("Здесь нет обязательной скорости ответа.", color = secondaryText)
+            }
             TextButton(onClick = onRefresh) { Text("Обновить") }
         }
         if (chats.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Когда симпатия станет взаимной, здесь появится чат.")
+            Surface(shape = RoundedCornerShape(22.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
+                Text("Когда интерес станет взаимным, здесь появится отдельное спокойное место для переписки.", modifier = Modifier.padding(24.dp), color = secondaryText)
             }
-        } else LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(chats, key = { it.profile.id }) { chat ->
-                ElevatedCard(onClick = { onOpen(chat.profile) }, modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Portrait(chat.profile, api, Modifier.size(56.dp).clip(CircleShape))
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(chat.profile.name, fontWeight = FontWeight.Bold, color = ink)
-                            Text(chat.lastMessage?.text ?: "Начните разговор в удобном темпе",
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(chats, key = { it.profile.id }) { chat ->
+                    ElevatedCard(onClick = { onOpen(chat.profile) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Portrait(chat.profile, api, Modifier.size(62.dp).clip(CircleShape))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(chat.profile.name, color = nightInk, fontWeight = FontWeight.Bold)
+                                Text(chat.lastMessage?.text ?: "Можно начать с короткого сообщения", maxLines = 1, overflow = TextOverflow.Ellipsis, color = secondaryText)
+                            }
+                            if (chat.unreadCount > 0) Badge(containerColor = deepTeal) { Text(chat.unreadCount.toString()) }
                         }
-                        if (chat.unreadCount > 0) Badge { Text(chat.unreadCount.toString()) }
                     }
                 }
             }
@@ -336,55 +615,69 @@ private fun ChatList(chats: List<ChatPreview>, api: ApiClient, onOpen: (RemotePr
 }
 
 @Composable
-private fun Conversation(peer: RemoteProfile, myId: String, messages: List<ChatMessage>, draft: String,
-                         onDraft: (String) -> Unit, onSend: () -> Unit, enabled: Boolean) {
+private fun Conversation(
+    peer: RemoteProfile,
+    myId: String,
+    messages: List<ChatMessage>,
+    draft: String,
+    reducedMotion: Boolean,
+    onDraft: (String) -> Unit,
+    onSend: () -> Unit,
+    enabled: Boolean
+) {
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size) { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex) }
+    LaunchedEffect(messages.size, reducedMotion) {
+        if (messages.isNotEmpty()) {
+            if (reducedMotion) listState.scrollToItem(messages.lastIndex) else listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
     Column(Modifier.fillMaxSize().imePadding()) {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), state = listState,
-            contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(color = softTeal, modifier = Modifier.fillMaxWidth()) {
+            Text("Пишите тогда, когда удобно. Пауза — нормальная часть разговора.", modifier = Modifier.padding(14.dp), color = nightInk)
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), state = listState, contentPadding = PaddingValues(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(messages, key = { it.id }) { message ->
                 val mine = message.senderId == myId
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-                    Surface(shape = RoundedCornerShape(18.dp), color = if (mine) Color(0xFFE5DFFF) else Color.White) {
-                        Column(Modifier.widthIn(max = 300.dp).padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            Text(message.text, color = ink)
+                    Surface(shape = RoundedCornerShape(18.dp), color = if (mine) softBlue else Color.White) {
+                        Column(Modifier.widthIn(max = 310.dp).padding(horizontal = 15.dp, vertical = 11.dp)) {
+                            Text(message.text, color = nightInk)
                             Spacer(Modifier.height(4.dp))
-                            Text(message.createdAt.drop(11).take(5) + " UTC" + if (mine && message.read) " · прочитано" else "",
-                                style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                            Text(message.createdAt.drop(11).take(5) + if (mine && message.read) " · прочитано" else "", style = MaterialTheme.typography.labelSmall, color = secondaryText)
                         }
                     }
                 }
             }
         }
-        if (messages.isEmpty()) Text("Пока нет сообщений. Можно начать с короткого приветствия.",
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        Text("Помощник: выберите фразу и измените её под себя", style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = 16.dp))
+        if (messages.isEmpty()) Text("Пока нет сообщений. Можно начать с короткого приветствия.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = secondaryText)
+        Text("Заготовки только заполняют черновик. Отправка всегда отдельной кнопкой.", modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = secondaryText)
         LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(listOf(
-                "Поздороваться" to "Привет, ${peer.name}! Удобно немного пообщаться здесь?",
+                "Привет" to "Привет, ${peer.name}! Удобно немного пообщаться здесь?",
                 "Темп" to "Мне комфортно отвечать без спешки. Какой темп удобен тебе?",
                 "Встреча" to "Хочешь обсудить спокойный формат первой встречи?",
                 "Пауза" to "Сейчас мне нужна пауза. Я вернусь к разговору позже."
-            )) { (label, text) ->
-                SuggestionChip(onClick = { onDraft(text) }, label = { Text(label) })
-            }
+            )) { (label, text) -> AssistChip(onClick = { onDraft(text) }, label = { Text(label) }) }
         }
         Row(Modifier.fillMaxWidth().background(Color.White).padding(12.dp), verticalAlignment = Alignment.Bottom) {
-            OutlinedTextField(draft, onDraft, label = { Text("Сообщение") },
-                modifier = Modifier.weight(1f), maxLines = 4, supportingText = { Text("${draft.length}/1000") })
+            OutlinedTextField(value = draft, onValueChange = onDraft, label = { Text("Сообщение") }, modifier = Modifier.weight(1f), maxLines = 4, supportingText = { Text("${draft.length}/1000") })
             Spacer(Modifier.width(8.dp))
-            Button(onClick = onSend, enabled = enabled && draft.isNotBlank(), modifier = Modifier.padding(bottom = 20.dp)) {
-                Text("➤")
-            }
+            Button(onClick = onSend, enabled = enabled && draft.isNotBlank(), modifier = Modifier.padding(bottom = 20.dp), shape = RoundedCornerShape(14.dp)) { Text("Отправить") }
         }
     }
 }
 
 @Composable
-private fun ProfileEditor(me: RemoteProfile, api: ApiClient, photoVersion: Int, onPickPhoto: () -> Unit,
-                          onSave: (RemoteProfile) -> Unit, onLogout: () -> Unit) {
+private fun ProfileEditor(
+    me: RemoteProfile,
+    api: ApiClient,
+    photoVersion: Int,
+    reducedMotion: Boolean,
+    onReducedMotionChange: (Boolean) -> Unit,
+    onPickPhoto: () -> Unit,
+    onSave: (RemoteProfile) -> Unit,
+    onLogout: () -> Unit
+) {
     var name by remember(me.id) { mutableStateOf(me.name) }
     var age by remember(me.id) { mutableStateOf(me.age.toString()) }
     var interests by remember(me.id) { mutableStateOf(me.interests) }
@@ -392,25 +685,43 @@ private fun ProfileEditor(me: RemoteProfile, api: ApiClient, photoVersion: Int, 
     var meeting by remember(me.id) { mutableStateOf(me.firstMeeting) }
     var pace by remember(me.id) { mutableStateOf(me.replyPace) }
     var sensory by remember(me.id) { mutableStateOf(me.sensoryPreferences) }
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Column(Modifier.weight(1f).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-            Text("Как вам удобно знакомиться?", style = MaterialTheme.typography.titleLarge, color = ink)
-            Text("Дополнительные предпочтения можно оставить пустыми.")
-            Spacer(Modifier.height(12.dp))
-            Portrait(me, api, Modifier.size(112.dp).clip(RoundedCornerShape(20.dp)), photoVersion)
-            TextButton(onClick = onPickPhoto) { Text("Выбрать фото") }
-            OutlinedTextField(name, { name = it }, label = { Text("Имя") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(age, { age = it }, label = { Text("Возраст, 18+") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(interests, { interests = it }, label = { Text("Интересы") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(communication, { communication = it }, label = { Text("Как удобно общаться") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(meeting, { meeting = it }, label = { Text("Первая встреча") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(pace, { pace = it }, label = { Text("Темп ответов") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(sensory, { sensory = it }, label = { Text("Комфортная обстановка") }, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(12.dp))
-            Button(onClick = { onSave(me.copy(name = name, age = age.toIntOrNull() ?: 0,
-                interests = interests, communication = communication, firstMeeting = meeting,
-                replyPace = pace, sensoryPreferences = sensory)) }, modifier = Modifier.fillMaxWidth()) { Text("Сохранить анкету") }
-            TextButton(onClick = onLogout) { Text("Сменить вход") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Моя анкета", style = MaterialTheme.typography.headlineSmall, color = nightInk, fontWeight = FontWeight.Black)
+        Text("Ваши правила общения видны другим людям до начала разговора.", color = secondaryText)
+        Surface(shape = RoundedCornerShape(22.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Portrait(me, api, Modifier.size(116.dp).clip(RoundedCornerShape(20.dp)), photoVersion)
+                TextButton(onClick = onPickPhoto) { Text("Выбрать фото · необязательно") }
+                Text("О вас", style = MaterialTheme.typography.labelLarge, color = deepTeal, fontWeight = FontWeight.Bold)
+                OutlinedTextField(name, { name = it }, label = { Text("Имя") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(age, { age = it }, label = { Text("Возраст, 18+") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(interests, { interests = it }, label = { Text("Интересы") }, supportingText = { Text("Например: книги, музыка, растения") }, modifier = Modifier.fillMaxWidth())
+            }
         }
+        Surface(shape = RoundedCornerShape(22.dp), color = softTeal, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Как со мной общаться", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Bold)
+                OutlinedTextField(communication, { communication = it }, label = { Text("Что помогает в общении") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(pace, { pace = it }, label = { Text("Темп ответов · можно пусто") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(sensory, { sensory = it }, label = { Text("Комфортная обстановка · можно пусто") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(meeting, { meeting = it }, label = { Text("Формат первой встречи") }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        Surface(shape = RoundedCornerShape(22.dp), color = softApricot, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Меньше анимации", color = nightInk, fontWeight = FontWeight.Bold)
+                    Text("Спокойная прокрутка и меньше движения на экране.", color = secondaryText)
+                }
+                Switch(checked = reducedMotion, onCheckedChange = onReducedMotionChange)
+            }
+        }
+        Button(
+            onClick = { onSave(me.copy(name = name, age = age.toIntOrNull() ?: 0, interests = interests, communication = communication, firstMeeting = meeting, replyPace = pace, sensoryPreferences = sensory)) },
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(16.dp)
+        ) { Text("Сохранить анкету") }
+        TextButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) { Text("Выйти и сменить вход") }
+        Spacer(Modifier.height(12.dp))
     }
 }
