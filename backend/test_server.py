@@ -81,12 +81,41 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(response["messages"][0]["text"], "Привет!")
         self.assertEqual(self.request("GET", "/api/chats", friend)[1]["chats"][0]["unreadCount"], 1)
-        self.request("POST", "/api/chats/you/read", friend)
+        self.request("POST", "/api/chats/you/read", friend, {"ids": [response["messages"][0]["id"]]})
         self.assertEqual(self.request("GET", "/api/chats", friend)[1]["chats"][0]["unreadCount"], 0)
         with connect(self.db) as con:
             self.assertEqual(con.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 1)
         self.request("DELETE", "/api/likes/you", friend)
         self.assertEqual(self.request("GET", "/api/chats/you", friend)[0], 403)
+
+    def test_history_and_partial_receipts(self):
+        me, peer = self.codes["you"], self.codes["friend1"]
+        self.request("POST", "/api/likes/friend1", me)
+        self.request("POST", "/api/likes/you", peer)
+        with connect(self.db) as con:
+            con.executemany("INSERT INTO messages(sender_id,recipient_id,body) VALUES ('you','friend1',?)",
+                            [(str(i),) for i in range(201)])
+        path = "/api/chats/you"
+        page = self.request("GET", path, peer)[1]["messages"]
+        self.assertEqual(len(page), 200)
+        first = page[0]["id"]
+        older = self.request("GET", f"{path}?before={first}", peer)[1]["messages"]
+        self.assertEqual([m["text"] for m in older], ["0"])
+        self.assertEqual(self.request("GET", path+"?before=-1", peer)[0], 400)
+        self.assertEqual(self.request("POST", path+"/read", peer, {"ids": []})[0], 400)
+        self.request("POST", path+"/read", peer, {"ids": [first]})
+        self.assertEqual(self.request("GET", "/api/chats", peer)[1]["chats"][0]["unreadCount"], 200)
+
+        self.assertFalse(self.request("GET", "/api/chats/friend1", me)[1]["messages"][0]["read"])
+        self.request("POST", path+"/read", peer, {"ids": [page[1]["id"]], "share": True})
+        self.assertTrue(self.request("GET", "/api/chats/friend1", me)[1]["messages"][1]["read"])
+
+    def test_delete_photo(self):
+        me = self.codes["you"]
+        data = base64.b64encode(b"\xff\xd8\xff" + b"0" * 100 + b"\xff\xd9").decode()
+        self.assertEqual(self.request("POST", "/api/me/photo", me, {"data": data})[0], 200)
+        self.assertEqual(self.request("DELETE", "/api/me/photo", me)[0], 200)
+        self.assertEqual(self.request("GET", "/api/photos/you", me)[0], 404)
 
     def test_photo_upload_and_authenticated_read(self):
         photo = b"\xff\xd8\xff" + b"0" * 100 + b"\xff\xd9"
@@ -109,6 +138,17 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(response["me"]["name"], "Новый участник")
         self.assertEqual(self.request("GET", "/api/me", code)[1]["me"]["name"], "Новый участник")
         self.assertEqual(self.request("GET", "/api/me", code)[1]["me"]["replyPace"], "Отвечаю вечером")
+
+    def test_optional_purpose(self):
+        user = self.codes["you"]
+        data = self.request("GET", "/api/me", user)[1]["me"]
+        self.assertEqual(data["purpose"], "")
+        data["purpose"] = "Дружба"
+        self.assertEqual(self.request("PUT", "/api/me", user, data)[0], 200)
+        profiles = self.request("GET", "/api/profiles", self.codes["friend1"])[1]["profiles"]
+        self.assertEqual(next(p for p in profiles if p["id"] == "you")["purpose"], "Дружба")
+        data["purpose"] = "x" * 121
+        self.assertEqual(self.request("PUT", "/api/me", user, data)[0], 400)
 
     def test_existing_database_is_migrated(self):
         old = Path(self.tmp.name) / "old.sqlite3"

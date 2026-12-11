@@ -9,7 +9,7 @@ data class RemoteProfile(
     val id: String, val name: String, val age: Int, val interests: String,
     val communication: String, val firstMeeting: String,
     val replyPace: String = "", val sensoryPreferences: String = "",
-    val likedByMe: Boolean = false, val matched: Boolean = false
+    val likedByMe: Boolean = false, val matched: Boolean = false, val purpose: String = ""
 )
 
 data class ChatMessage(
@@ -28,7 +28,7 @@ private fun JSONObject.toProfile() = RemoteProfile(
     getString("id"), getString("name"), getInt("age"), getString("interests"),
     getString("communication"), getString("firstMeeting"),
     optString("replyPace"), optString("sensoryPreferences"),
-    optBoolean("likedByMe"), optBoolean("matched")
+    optBoolean("likedByMe"), optBoolean("matched"), optString("purpose")
 )
 
 class ApiClient(private val baseUrl: String, private val code: String) {
@@ -69,14 +69,17 @@ class ApiClient(private val baseUrl: String, private val code: String) {
                 item.optJSONObject("lastMessage")?.toMessage(), item.getInt("unreadCount"))
         }
     }
-    fun messages(peerId: String): List<ChatMessage> {
-        val items = call("GET", "/api/chats/$peerId").getJSONArray("messages")
+    fun messages(peerId: String, before: Long? = null): List<ChatMessage> {
+        val items = call("GET", "/api/chats/$peerId" + (before?.let { "?before=$it" } ?: "")).getJSONArray("messages")
         return (0 until items.length()).map { items.getJSONObject(it).toMessage() }
     }
     fun sendMessage(peerId: String, text: String): ChatMessage =
         call("POST", "/api/chats/$peerId", JSONObject().put("text", text))
             .getJSONObject("message").toMessage()
-    fun markRead(peerId: String) { call("POST", "/api/chats/$peerId/read") }
+    fun markRead(peerId: String, ids: List<Long>, share: Boolean) {
+        call("POST", "/api/chats/$peerId/read", JSONObject().put("share", share).put("ids", org.json.JSONArray(ids)))
+    }
+    fun deletePhoto() { call("DELETE", "/api/me/photo") }
     fun uploadPhoto(jpeg: ByteArray) {
         call("POST", "/api/me/photo", JSONObject().put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP)))
     }
@@ -92,7 +95,7 @@ class ApiClient(private val baseUrl: String, private val code: String) {
         } finally { connection.disconnect() }
     }
     fun updateMe(me: RemoteProfile): RemoteProfile = call("PUT", "/api/me", JSONObject()
-        .put("name", me.name).put("age", me.age).put("interests", me.interests)
+        .put("purpose", me.purpose).put("name", me.name).put("age", me.age).put("interests", me.interests)
         .put("communication", me.communication).put("firstMeeting", me.firstMeeting)
         .put("replyPace", me.replyPace).put("sensoryPreferences", me.sensoryPreferences)
     ).getJSONObject("me").toProfile()
