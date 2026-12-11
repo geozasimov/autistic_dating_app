@@ -9,7 +9,7 @@ import sqlite3
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
@@ -72,6 +72,8 @@ def init_db(db=DB, invites=INVITES):
             mime TEXT NOT NULL, data BLOB NOT NULL
         );
         """)
+        if "share_read" not in {r[1] for r in con.execute("PRAGMA table_info(messages)")}:
+            con.execute("ALTER TABLE messages ADD COLUMN share_read INTEGER NOT NULL DEFAULT 1")
         columns = {r[1] for r in con.execute("PRAGMA table_info(profiles)")}
         if "reply_pace" not in columns:
             con.execute("ALTER TABLE profiles ADD COLUMN reply_pace TEXT NOT NULL DEFAULT ''")
@@ -125,10 +127,11 @@ def is_match(con, user, peer):
         WHERE a.from_id=? AND a.to_id=?""", (user, peer)).fetchone() is not None
 
 
-def message(row):
+def message(row, viewer=None):
     return {"id": row["id"], "senderId": row["sender_id"],
             "recipientId": row["recipient_id"], "text": row["body"],
-            "createdAt": row["created_at"], "read": row["read_at"] is not None}
+            "createdAt": row["created_at"], "read": row["read_at"] is not None and
+            (viewer == row["recipient_id"] or bool(row["share_read"]))}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -178,6 +181,9 @@ class Handler(BaseHTTPRequestHandler):
                 user = authenticate(con, code)
                 if not user:
                     return self.respond(401, {"error": "Нужен код приглашения"})
+                if path == "/api/me/photo" and method == "DELETE":
+                    con.execute("DELETE FROM photos WHERE profile_id=?", (user,))
+                    return self.respond(200, {"ok": True})
                 if path == "/api/me/photo" and method == "POST":
                     payload = self.body_json(2_100_000)
                     try:
@@ -235,14 +241,24 @@ class Handler(BaseHTTPRequestHandler):
                     if not is_match(con, user, peer):
                         return self.respond(403, {"error": "Переписка доступна после взаимной симпатии"})
                     if len(parts) == 5 and method == "POST":
-                        con.execute("""UPDATE messages SET read_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                            WHERE sender_id=? AND recipient_id=? AND read_at IS NULL""", (peer, user))
+                        payload = self.body_json()
+                        ids = payload.get("ids")
+                        share = payload.get("share") is True
+                        if (not isinstance(ids, list) or not 1 <= len(ids) <= 200 or
+                                any(type(i) is not int or not 0 < i < 2**63 for i in ids)):
+                            raise ValueError("Invalid message ids")
+                        placeholders = ",".join("?" for _ in ids)
+                        con.execute(f"""UPDATE messages SET share_read=?, read_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                            WHERE sender_id=? AND recipient_id=? AND read_at IS NULL AND id IN ({placeholders})""", (share, peer, user, *ids))
                         return self.respond(200, {"ok": True})
                     if len(parts) == 4 and method == "GET":
-                        rows = con.execute("""SELECT * FROM messages WHERE
+                        before = int(parse_qs(urlparse(self.path).query).get("before", [2**63-1])[0])
+                        if not 0 < before < 2**63:
+                            raise ValueError("Invalid cursor")
+                        rows = con.execute("""SELECT * FROM messages WHERE id < ? AND (
                             (sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?)
-                            ORDER BY id DESC LIMIT 200""", (user, peer, peer, user)).fetchall()
-                        return self.respond(200, {"messages": [message(r) for r in reversed(rows)]})
+                            ) ORDER BY id DESC LIMIT 200""", (before, user, peer, peer, user)).fetchall()
+                        return self.respond(200, {"messages": [message(r, user) for r in reversed(rows)]})
                     if len(parts) == 4 and method == "POST":
                         content = str(self.body_json().get("text", "")).strip()
                         if not 1 <= len(content) <= 1000:

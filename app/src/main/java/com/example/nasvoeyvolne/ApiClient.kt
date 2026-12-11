@@ -69,14 +69,17 @@ class ApiClient(private val baseUrl: String, private val code: String) {
                 item.optJSONObject("lastMessage")?.toMessage(), item.getInt("unreadCount"))
         }
     }
-    fun messages(peerId: String): List<ChatMessage> {
-        val items = call("GET", "/api/chats/$peerId").getJSONArray("messages")
+    fun messages(peerId: String, before: Long? = null): List<ChatMessage> {
+        val items = call("GET", "/api/chats/$peerId" + (before?.let { "?before=$it" } ?: "")).getJSONArray("messages")
         return (0 until items.length()).map { items.getJSONObject(it).toMessage() }
     }
     fun sendMessage(peerId: String, text: String): ChatMessage =
         call("POST", "/api/chats/$peerId", JSONObject().put("text", text))
             .getJSONObject("message").toMessage()
-    fun markRead(peerId: String) { call("POST", "/api/chats/$peerId/read") }
+    fun markRead(peerId: String, ids: List<Long>, share: Boolean) {
+        call("POST", "/api/chats/$peerId/read", JSONObject().put("share", share).put("ids", org.json.JSONArray(ids)))
+    }
+    fun deletePhoto() { call("DELETE", "/api/me/photo") }
     fun uploadPhoto(jpeg: ByteArray) {
         call("POST", "/api/me/photo", JSONObject().put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP)))
     }

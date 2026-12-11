@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -57,6 +56,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.AlertDialog
+import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -154,9 +159,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("connection", MODE_PRIVATE)
+        prefs.edit().remove("code").apply()
         setContent {
             var server by remember { mutableStateOf(prefs.getString("server", "") ?: "") }
-            var code by remember { mutableStateOf(prefs.getString("code", "") ?: "") }
+            var code by remember { mutableStateOf("") }
             var me by remember { mutableStateOf<RemoteProfile?>(null) }
             var profiles by remember { mutableStateOf<List<RemoteProfile>>(emptyList()) }
             var chats by remember { mutableStateOf<List<ChatPreview>>(emptyList()) }
@@ -167,25 +173,47 @@ class MainActivity : ComponentActivity() {
             var matchName by remember { mutableStateOf("") }
             var error by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }
-            var draft by remember { mutableStateOf("") }
+            val drafts = remember { mutableStateMapOf<String, String>() }
+            val draft = drafts[selectedChat?.id.orEmpty()].orEmpty()
+            var more by remember { mutableStateOf(false) }
+            var swipes by remember { mutableStateOf(prefs.getBoolean("swipes", true)) }
+            var photos by remember { mutableStateOf(prefs.getBoolean("photos", true)) }
+            var receipts by remember { mutableStateOf(prefs.getBoolean("receipts", false)) }
+            var visible by remember { mutableStateOf(emptyList<Long>()) }
+            val editor = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            fun notice(text: String) {
+                android.widget.Toast.makeText(this@MainActivity, text, android.widget.Toast.LENGTH_SHORT).show()
+            }
             var photoVersion by remember { mutableIntStateOf(0) }
             var reducedMotion by remember { mutableStateOf(prefs.getBoolean("reducedMotion", true)) }
             val scope = rememberCoroutineScope()
 
             fun api() = ApiClient(server.trim(), code.trim())
             fun request(block: suspend () -> Unit) {
+                if (busy) return
+                busy = true
                 scope.launch {
-                    busy = true
                     error = ""
-                    try { block() } catch (e: Exception) { error = e.message ?: "Нет связи с сервером" }
+                    try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Нет связи с сервером" }
                     finally { busy = false }
                 }
             }
             fun openChat(peer: RemoteProfile) {
                 selectedChat = peer
                 page = Page.CHATS
-                draft = ""
+                visible = emptyList()
+                more = false
                 messages = emptyList()
+            }
+            fun closeChat() {
+                if (busy) return
+                selectedChat = null
+                messages = emptyList()
+                visible = emptyList()
+                error = ""
+            }
+            BackHandler(me != null && (selectedChat != null || page != Page.FEED || busy)) {
+                if (selectedChat != null) closeChat() else if (!busy) page = Page.FEED
             }
             val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
                 if (uri != null) request {
@@ -200,15 +228,22 @@ class MainActivity : ComponentActivity() {
                 while (true) {
                     try {
                         val current = api()
-                        if (page == Page.CHATS) {
+                        if (page == Page.CHATS && hasWindowFocus()) {
                             val peer = selectedChat
-                            if (peer != null) {
-                                messages = withContext(Dispatchers.IO) { current.messages(peer.id) }
-                                withContext(Dispatchers.IO) { current.markRead(peer.id) }
-                            }
                             chats = withContext(Dispatchers.IO) { current.chats() }
+                            if (peer != null && chats.any { it.profile.id == peer.id }) {
+                                val latest = withContext(Dispatchers.IO) { current.messages(peer.id) }
+                                if (messages.isEmpty()) more = latest.size == 200
+                                messages = mergeHistory(messages, latest)
+                                val ids = messages.filter { it.id in visible && !it.read && it.senderId == peer.id }.map { it.id }
+                                if (hasWindowFocus() && ids.isNotEmpty()) {
+                                    withContext(Dispatchers.IO) { current.markRead(peer.id, ids, receipts) }
+                                }
+                            }
+                            if (peer != null && chats.none { it.profile.id == peer.id }) closeChat()
+                            if (!busy) error = ""
                         }
-                    } catch (e: Exception) { error = e.message ?: "Не удалось обновить данные" }
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Не удалось обновить данные" }
                     delay(3500)
                 }
             }
@@ -227,10 +262,11 @@ class MainActivity : ComponentActivity() {
                                 val client = api()
                                 val self = withContext(Dispatchers.IO) { client.login() }
                                 val list = withContext(Dispatchers.IO) { client.profiles() }
+                                val initialChats = withContext(Dispatchers.IO) { client.chats() }
                                 me = self
                                 profiles = list
-                                chats = withContext(Dispatchers.IO) { client.chats() }
-                                prefs.edit().putString("server", server.trim()).putString("code", code.trim()).apply()
+                                chats = initialChats
+                                prefs.edit().putString("server", server.trim()).apply()
                             }
                         }
                     )
@@ -240,26 +276,26 @@ class MainActivity : ComponentActivity() {
                         topBar = {
                             if (selectedChat == null) AppHeader(page) else ChatHeader(
                                 peer = selectedChat!!,
-                                onBack = { selectedChat = null; messages = emptyList() }
+                                onBack = ::closeChat
                             )
                         },
                         bottomBar = {
                             if (selectedChat == null) {
                                 NavigationBar(containerColor = Color.White, modifier = Modifier.navigationBarsPadding()) {
                                     NavigationBarItem(
-                                        selected = page == Page.FEED,
+                                        enabled = !busy, selected = page == Page.FEED,
                                         onClick = { page = Page.FEED },
                                         icon = { Text("01", fontWeight = FontWeight.Bold) },
                                         label = { Text("Лента") }
                                     )
                                     NavigationBarItem(
-                                        selected = page == Page.CHATS,
+                                        enabled = !busy, selected = page == Page.CHATS,
                                         onClick = { page = Page.CHATS },
                                         icon = { Text("02", fontWeight = FontWeight.Bold) },
                                         label = { Text("Чаты") }
                                     )
                                     NavigationBarItem(
-                                        selected = page == Page.PROFILE,
+                                        enabled = !busy, selected = page == Page.PROFILE,
                                         onClick = { page = Page.PROFILE },
                                         icon = { Text("03", fontWeight = FontWeight.Bold) },
                                         label = { Text("Моя анкета") }
@@ -278,14 +314,25 @@ class MainActivity : ComponentActivity() {
                                     messages = messages,
                                     draft = draft,
                                     reducedMotion = reducedMotion,
-                                    onDraft = { draft = it.take(1000) },
+                                    onDraft = { drafts[selectedChat!!.id] = it.take(1000) },
+                                    onVisible = { visible = it },
+                                    more = more,
+                                    onOlder = {
+                                        val id = selectedChat!!.id
+                                        val before = messages.first().id
+                                        request {
+                                            val older = withContext(Dispatchers.IO) { api().messages(id, before) }
+                                            more = older.size == 200
+                                            messages = mergeHistory(older, messages)
+                                        }
+                                    },
                                     onSend = {
                                         val peer = selectedChat ?: return@Conversation
                                         val text = draft.trim()
                                         if (text.isNotEmpty()) request {
                                             val sent = withContext(Dispatchers.IO) { api().sendMessage(peer.id, text) }
-                                            messages = messages + sent
-                                            draft = ""
+                                            messages = mergeHistory(messages, listOf(sent))
+                                            if (drafts[peer.id]?.trim() == text) drafts.remove(peer.id)
                                             chats = withContext(Dispatchers.IO) { api().chats() }
                                         }
                                     },
@@ -295,6 +342,16 @@ class MainActivity : ComponentActivity() {
                                     val available = profiles.filter { !it.likedByMe && it.id !in seen }
                                         .sortedBy { when (it.id) { "mira" -> 0; "alex" -> 1; "sasha" -> 2; else -> 3 } }
                                     FeedScreen(
+                                        me = me!!, photos = photos, swipes = swipes,
+                                        likes = profiles.filter { it.likedByMe },
+                                        onUndo = if (seen.isEmpty()) null else ({ seen = seen - seen.last() }),
+                                        onUnlike = { person -> request {
+                                            val updated = withContext(Dispatchers.IO) { api().like(person.id, false) }
+                                            profiles = profiles.map { if (it.id == person.id) updated else it }
+                                            seen = seen - person.id
+                                            matchName = ""
+                                            chats = withContext(Dispatchers.IO) { api().chats() }
+                                        } },
                                         profilesCount = profiles.size,
                                         available = available,
                                         matchName = matchName,
@@ -308,7 +365,6 @@ class MainActivity : ComponentActivity() {
                                             request {
                                                 val updated = withContext(Dispatchers.IO) { api().like(person.id, true) }
                                                 profiles = profiles.map { if (it.id == person.id) updated else it }
-                                                seen = seen + person.id
                                                 if (updated.matched) {
                                                     matchName = updated.name
                                                     chats = withContext(Dispatchers.IO) { api().chats() }
@@ -325,7 +381,7 @@ class MainActivity : ComponentActivity() {
                                     onOpen = ::openChat,
                                     onRefresh = { request { chats = withContext(Dispatchers.IO) { api().chats() } } }
                                 )
-                                else -> ProfileEditor(
+                                else -> editor.SaveableStateProvider(me!!.id) { ProfileEditor(
                                     me = me!!,
                                     api = api(),
                                     photoVersion = photoVersion,
@@ -334,10 +390,37 @@ class MainActivity : ComponentActivity() {
                                         reducedMotion = it
                                         prefs.edit().putBoolean("reducedMotion", it).apply()
                                     },
+                                    swipes = swipes, photos = photos, receipts = receipts,
+                                    setOption = { option, value ->
+                                        when (option) {
+                                            "photos" -> photos = value
+                                            "swipes" -> swipes = value
+                                            "receipts" -> receipts = value
+                                        }
+                                        prefs.edit().putBoolean(option, value).apply()
+                                    },
+                                    onDeletePhoto = { request {
+                                        withContext(Dispatchers.IO) { api().deletePhoto() }
+                                        photoVersion++
+                                        notice("Фото удалено")
+                                    } },
                                     onPickPhoto = { photoPicker.launch("image/*") },
-                                    onSave = { updated -> request { me = withContext(Dispatchers.IO) { api().updateMe(updated) } } },
-                                    onLogout = { me = null; selectedChat = null; messages = emptyList() }
-                                )
+                                    onSave = { updated -> request { me = withContext(Dispatchers.IO) { api().updateMe(updated) }; notice("Анкета сохранена") } },
+                                    onLogout = {
+                                        if (!busy) {
+                                            editor.removeState(me!!.id)
+                                            code = ""
+                                            drafts.clear()
+                                            profiles = emptyList()
+                                            chats = emptyList()
+                                            seen = emptySet()
+                                            matchName = ""
+                                            page = Page.FEED
+                                            closeChat()
+                                            me = null
+                                        }
+                                    }
+                                ) }
                             }
                         }
                     }
@@ -364,7 +447,7 @@ private fun LoginScreen(
         Spacer(Modifier.height(18.dp))
         BrandLockup()
         Text("Знакомства без угадываний", style = MaterialTheme.typography.headlineSmall, color = nightInk, fontWeight = FontWeight.Bold)
-        Text("АутиДейт помогает заранее сказать, как вам удобно общаться, и оставляет контроль у вас.", color = secondaryText)
+        Text("Для нейроотличных взрослых, 18+. Расскажите, как вам удобно общаться. Диагноз указывать не нужно.", color = secondaryText)
         Surface(shape = RoundedCornerShape(22.dp), color = softTeal, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Принципы приложения", style = MaterialTheme.typography.labelLarge, color = deepTeal, fontWeight = FontWeight.Bold)
@@ -378,7 +461,7 @@ private fun LoginScreen(
                 Text("Вход в демо", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = server,
-                    onValueChange = onServerChange,
+                    onValueChange = onServerChange, enabled = !busy,
                     label = { Text("Адрес сервера") },
                     placeholder = { Text("https://адрес.trycloudflare.com") },
                     supportingText = { Text("Адрес выдаёт организатор демо.") },
@@ -387,7 +470,8 @@ private fun LoginScreen(
                 )
                 OutlinedTextField(
                     value = code,
-                    onValueChange = onCodeChange,
+                    onValueChange = onCodeChange, enabled = !busy,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     label = { Text("Личный код") },
                     supportingText = { Text("У каждого участника свой код приглашения.") },
                     singleLine = true,
@@ -471,6 +555,8 @@ private fun ErrorBanner(error: String) {
 
 @Composable
 private fun FeedScreen(
+    me: RemoteProfile, photos: Boolean, swipes: Boolean,
+    likes: List<RemoteProfile>, onUnlike: (RemoteProfile) -> Unit, onUndo: (() -> Unit)?,
     profilesCount: Int,
     available: List<RemoteProfile>,
     matchName: String,
@@ -500,6 +586,16 @@ private fun FeedScreen(
                 }
             }
         }
+        var expanded by remember { mutableStateOf(false) }
+        Row {
+            if (onUndo != null) TextButton(onClick = onUndo, enabled = enabled) { Text("Вернуть пропуск") }
+            if (likes.isNotEmpty()) TextButton(onClick = { expanded = !expanded }) { Text("Симпатии · ${likes.size}") }
+        }
+        if (expanded) likes.forEach { person ->
+            androidx.compose.runtime.key(person.id) {
+                ConfirmAction("Отозвать · ${person.name}", "Чат закроется для обоих. История сохранится на случай новой взаимной симпатии.") { onUnlike(person) }
+            }
+        }
         Text("Просмотрено $viewed из $profilesCount", color = secondaryText, style = MaterialTheme.typography.labelLarge)
         if (available.isEmpty()) {
             Surface(shape = RoundedCornerShape(22.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
@@ -510,7 +606,7 @@ private fun FeedScreen(
                 }
             }
         } else {
-            SwipeProfile(person = available.first(), api = api, enabled = enabled, onSkip = { onSkip(available.first()) }, onLike = { onLike(available.first()) })
+            SwipeProfile(me, photos, swipes, person = available.first(), api = api, enabled = enabled, onSkip = { onSkip(available.first()) }, onLike = { onLike(available.first()) })
         }
     }
 }
@@ -533,16 +629,17 @@ private fun Portrait(person: RemoteProfile, api: ApiClient, modifier: Modifier =
 }
 
 @Composable
-private fun SwipeProfile(person: RemoteProfile, api: ApiClient, enabled: Boolean, onSkip: () -> Unit, onLike: () -> Unit) {
+private fun SwipeProfile(me: RemoteProfile, photos: Boolean, swipes: Boolean, person: RemoteProfile, api: ApiClient, enabled: Boolean, onSkip: () -> Unit, onLike: () -> Unit) {
     var drag by remember(person.id) { mutableFloatStateOf(0f) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ElevatedCard(
             modifier = Modifier.fillMaxWidth().offset { IntOffset(drag.roundToInt(), 0) }
-                .pointerInput(person.id, enabled) {
-                    if (enabled) detectHorizontalDragGestures(
+                .pointerInput(person.id, enabled, swipes) {
+                    if (enabled && swipes) detectHorizontalDragGestures(
+                        onDragCancel = { drag = 0f },
                         onHorizontalDrag = { change, amount -> change.consume(); drag += amount },
                         onDragEnd = {
-                            if (drag > 130f) onLike() else if (drag < -130f) onSkip()
+                            if (drag > 72.dp.toPx()) onLike() else if (drag < -72.dp.toPx()) onSkip()
                             drag = 0f
                         }
                     )
@@ -551,12 +648,16 @@ private fun SwipeProfile(person: RemoteProfile, api: ApiClient, enabled: Boolean
             colors = CardDefaults.elevatedCardColors(containerColor = Color.White)
         ) {
             Column {
-                Portrait(person, api, Modifier.fillMaxWidth().height(280.dp))
+                if (photos) Portrait(person, api, Modifier.fillMaxWidth().height(280.dp))
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("ПРОФИЛЬ", color = deepTeal, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text(if (photoId(person.id) != null) "ДЕМО · НЕ ОТВЕЧАЕТ" else "УЧАСТНИК", color = deepTeal, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     Text("${person.name}, ${person.age}", style = MaterialTheme.typography.headlineSmall, color = nightInk, fontWeight = FontWeight.Black)
                     Text(person.interests, color = deepTeal, fontWeight = FontWeight.Bold)
                     Divider(color = border)
+                    val shared = sharedInterests(me.interests, person.interests)
+                    if (shared.isNotEmpty()) Surface(color = softTeal, shape = RoundedCornerShape(14.dp)) {
+                        Text("Общие интересы · " + shared.joinToString(), Modifier.padding(12.dp), color = deepTeal)
+                    }
                     PreferenceLine("Общение", person.communication)
                     PreferenceLine("Первая встреча", person.firstMeeting)
                     if (person.replyPace.isNotBlank()) PreferenceLine("Темп ответов", person.replyPace)
@@ -568,7 +669,7 @@ private fun SwipeProfile(person: RemoteProfile, api: ApiClient, enabled: Boolean
             OutlinedButton(onClick = onSkip, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Пропустить") }
             Button(onClick = onLike, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Мне интересно") }
         }
-        Text("Свайп — необязательный жест. Кнопки всегда доступны.", color = secondaryText, style = MaterialTheme.typography.bodySmall)
+        Text(if (swipes) "Влево — пропустить, вправо — проявить интерес." else "Свайпы отключены.", color = secondaryText, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -621,46 +722,65 @@ private fun Conversation(
     messages: List<ChatMessage>,
     draft: String,
     reducedMotion: Boolean,
+    more: Boolean, onOlder: () -> Unit, onVisible: (List<Long>) -> Unit,
     onDraft: (String) -> Unit,
     onSend: () -> Unit,
     enabled: Boolean
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size, reducedMotion) {
-        if (messages.isNotEmpty()) {
-            if (reducedMotion) listState.scrollToItem(messages.lastIndex) else listState.animateScrollToItem(messages.lastIndex)
-        }
+    val scope = rememberCoroutineScope()
+    var plan by remember { mutableStateOf(false) }
+    var overflow by remember { mutableStateOf(false) }
+    fun append(text: String) {
+        val next = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" ")
+        overflow = next.length > 1000
+        if (!overflow) onDraft(next)
+    }
+    if (plan) MeetingPlan(peer, 1000 - draft.length - (if (draft.isBlank()) 0 else 1), { plan = false }) {
+        append(it)
+        plan = false
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long } }
+            .collect { onVisible(it) }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
         Surface(color = softTeal, modifier = Modifier.fillMaxWidth()) {
-            Text("Пишите тогда, когда удобно. Пауза — нормальная часть разговора.", modifier = Modifier.padding(14.dp), color = nightInk)
+            Text(peer.replyPace.ifBlank { "Можно отвечать в своём темпе" } + " · " + peer.communication, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(14.dp), color = nightInk)
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), state = listState, contentPadding = PaddingValues(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(messages, key = { it.id }) { message ->
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), state = listState, reverseLayout = true, contentPadding = PaddingValues(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(messages.asReversed(), key = { it.id }) { message ->
                 val mine = message.senderId == myId
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
                     Surface(shape = RoundedCornerShape(18.dp), color = if (mine) softBlue else Color.White) {
                         Column(Modifier.widthIn(max = 310.dp).padding(horizontal = 15.dp, vertical = 11.dp)) {
                             Text(message.text, color = nightInk)
                             Spacer(Modifier.height(4.dp))
-                            Text(message.createdAt.drop(11).take(5) + if (mine && message.read) " · прочитано" else "", style = MaterialTheme.typography.labelSmall, color = secondaryText)
+                            Text(localTime(message.createdAt) + if (mine && message.read) " · прочитано" else "", style = MaterialTheme.typography.labelSmall, color = secondaryText)
                         }
                     }
                 }
             }
+            if (more) item { TextButton(onClick = onOlder, enabled = enabled) { Text("Предыдущие сообщения") } }
         }
+        if (listState.firstVisibleItemIndex > 0) TextButton(onClick = {
+            scope.launch { if (reducedMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0) }
+        }) { Text("К последним сообщениям") }
         if (messages.isEmpty()) Text("Пока нет сообщений. Можно начать с короткого приветствия.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = secondaryText)
-        Text("Заготовки только заполняют черновик. Отправка всегда отдельной кнопкой.", modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = secondaryText)
+        Text(if (overflow) "Не хватает места. Сократите черновик." else "Шаблон добавится в черновик. Отправляете вы.", modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = secondaryText)
         LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { AssistChip(onClick = { plan = true }, label = { Text("План встречи") }) }
             items(listOf(
+                "Уточнить" to "Можешь пояснить, что ты имеешь в виду?",
+                "Границы" to "Я пока не хочу обсуждать эту тему. Давай сменим её?",
                 "Привет" to "Привет, ${peer.name}! Удобно немного пообщаться здесь?",
                 "Темп" to "Мне комфортно отвечать без спешки. Какой темп удобен тебе?",
                 "Встреча" to "Хочешь обсудить спокойный формат первой встречи?",
                 "Пауза" to "Сейчас мне нужна пауза. Я вернусь к разговору позже."
-            )) { (label, text) -> AssistChip(onClick = { onDraft(text) }, label = { Text(label) }) }
+            )) { (label, text) -> AssistChip(onClick = { append(text) }, label = { Text(label) }) }
         }
         Row(Modifier.fillMaxWidth().background(Color.White).padding(12.dp), verticalAlignment = Alignment.Bottom) {
-            OutlinedTextField(value = draft, onValueChange = onDraft, label = { Text("Сообщение") }, modifier = Modifier.weight(1f), maxLines = 4, supportingText = { Text("${draft.length}/1000") })
+            OutlinedTextField(value = draft, onValueChange = { overflow = false; onDraft(it) }, label = { Text("Сообщение") }, modifier = Modifier.weight(1f), maxLines = 4, supportingText = { Text("${draft.length}/1000") })
             Spacer(Modifier.width(8.dp))
             Button(onClick = onSend, enabled = enabled && draft.isNotBlank(), modifier = Modifier.padding(bottom = 20.dp), shape = RoundedCornerShape(14.dp)) { Text("Отправить") }
         }
@@ -674,17 +794,20 @@ private fun ProfileEditor(
     photoVersion: Int,
     reducedMotion: Boolean,
     onReducedMotionChange: (Boolean) -> Unit,
+    photos: Boolean, swipes: Boolean, receipts: Boolean,
+    setOption: (String, Boolean) -> Unit,
+    onDeletePhoto: () -> Unit,
     onPickPhoto: () -> Unit,
     onSave: (RemoteProfile) -> Unit,
     onLogout: () -> Unit
 ) {
-    var name by remember(me.id) { mutableStateOf(me.name) }
-    var age by remember(me.id) { mutableStateOf(me.age.toString()) }
-    var interests by remember(me.id) { mutableStateOf(me.interests) }
-    var communication by remember(me.id) { mutableStateOf(me.communication) }
-    var meeting by remember(me.id) { mutableStateOf(me.firstMeeting) }
-    var pace by remember(me.id) { mutableStateOf(me.replyPace) }
-    var sensory by remember(me.id) { mutableStateOf(me.sensoryPreferences) }
+    var name by rememberSaveable(me.id) { mutableStateOf(me.name) }
+    var age by rememberSaveable(me.id) { mutableStateOf(me.age.toString()) }
+    var interests by rememberSaveable(me.id) { mutableStateOf(me.interests) }
+    var communication by rememberSaveable(me.id) { mutableStateOf(me.communication) }
+    var meeting by rememberSaveable(me.id) { mutableStateOf(me.firstMeeting) }
+    var pace by rememberSaveable(me.id) { mutableStateOf(me.replyPace) }
+    var sensory by rememberSaveable(me.id) { mutableStateOf(me.sensoryPreferences) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Моя анкета", style = MaterialTheme.typography.headlineSmall, color = nightInk, fontWeight = FontWeight.Black)
         Text("Ваши правила общения видны другим людям до начала разговора.", color = secondaryText)
@@ -692,6 +815,7 @@ private fun ProfileEditor(
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Portrait(me, api, Modifier.size(116.dp).clip(RoundedCornerShape(20.dp)), photoVersion)
                 TextButton(onClick = onPickPhoto) { Text("Выбрать фото · необязательно") }
+                ConfirmAction("Удалить фото", "Другие участники перестанут видеть это фото.", onDeletePhoto)
                 Text("О вас", style = MaterialTheme.typography.labelLarge, color = deepTeal, fontWeight = FontWeight.Bold)
                 OutlinedTextField(name, { name = it }, label = { Text("Имя") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 OutlinedTextField(age, { age = it }, label = { Text("Возраст, 18+") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
@@ -716,6 +840,11 @@ private fun ProfileEditor(
                 Switch(checked = reducedMotion, onCheckedChange = onReducedMotionChange)
             }
         }
+        Text("На этом устройстве", color = deepTeal, fontWeight = FontWeight.Bold)
+        Option("Фото в ленте", photos) { setOption("photos", it) }
+        Option("Свайпы в ленте", swipes) { setOption("swipes", it) }
+        Option("Отправлять отметки о прочтении", receipts) { setOption("receipts", it) }
+        Text("Если отключить отметки, у собеседника не появится «прочитано».", color = secondaryText)
         Button(
             onClick = { onSave(me.copy(name = name, age = age.toIntOrNull() ?: 0, interests = interests, communication = communication, firstMeeting = meeting, replyPace = pace, sensoryPreferences = sensory)) },
             modifier = Modifier.fillMaxWidth().height(52.dp),
