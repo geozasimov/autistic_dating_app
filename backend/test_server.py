@@ -82,6 +82,39 @@ class ServerTest(unittest.TestCase):
         for data in [{"battery": "xyz"}, {"paused": 1}, {"passport": {"calls": 1}}, {"story": ""}]:
             self.assertEqual(self.request("PUT", "/api/me/details", a, data)[0], 400)
 
+    def test_battery_levels_are_private_and_can_be_hidden(self):
+        a, b = self.matched_pair()
+        for value in (0, 37, 100, ""):
+            status, body = self.request("PUT", "/api/me/details", a, {"battery": value})
+            self.assertEqual(status, 200)
+            self.assertEqual(body["me"]["battery"], value)
+            self.assertEqual(self.request("GET", "/api/chats", b)[1]["chats"][0]["profile"]["battery"], value)
+            self.assertFalse(any("battery" in p for p in self.request("GET", "/api/profiles", b)[1]["profiles"]))
+        for value in (-1, 101, 0.5, True, "37", None):
+            self.assertEqual(self.request("PUT", "/api/me/details", a, {"battery": value})[0], 400)
+
+    def test_chat_photo_visibility_and_cleanup(self):
+        a, b = self.matched_pair()
+        jpeg = b"\xff\xd8\xff" + b"0" * 200 + b"\xff\xd9"
+        upload = {"photo": base64.b64encode(jpeg).decode()}
+        self.assertEqual(self.request("POST", "/api/chats/friend1", a, {"photo": "bad"})[0], 400)
+        self.assertEqual(self.request("POST", "/api/chats/friend2", a, upload)[0], 403)
+        status, data = self.request("POST", "/api/chats/friend1", a, upload)
+        self.assertEqual(status, 201)
+        self.assertTrue(data["message"]["hasPhoto"])
+        self.assertNotIn("photo", data["message"])
+        path = "/api/attachments/" + str(data["message"]["id"])
+        for code in (a, b):
+            req = urllib.request.Request(self.url + path, headers={"Authorization": "Bearer " + code})
+            with urllib.request.urlopen(req) as response:
+                self.assertEqual(response.read(), jpeg)
+        self.assertEqual(self.request("GET", path, self.codes["friend2"])[0], 404)
+        self.request("POST", "/api/blocks/friend1", a)
+        self.assertEqual(self.request("GET", path, b)[0], 404)
+        self.request("DELETE", "/api/me", a)
+        with connect(self.db) as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM attachments").fetchone()[0], 0)
+
     def test_pause_keeps_chat(self):
         a, b = self.matched_pair()
         self.request("PUT", "/api/me/details", a, {"paused": True})

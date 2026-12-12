@@ -5,6 +5,14 @@ import org.junit.Test
 import java.util.TimeZone
 
 class ComfortTest {
+    @Test fun batteryVisibility() {
+        assertEquals(null, batteryLevel(""))
+        assertEquals(0, batteryLevel("0"))
+        assertEquals(100, batteryLevel("100"))
+        assertEquals(null, batteryLevel("101"))
+        assertEquals(50, batteryLevel("slow"))
+    }
+
     @Test fun wholeInterestsOnly() {
         assertEquals(listOf("кино"), sharedInterests("Кино, кино, рок", " КИНО; рококо, "))
     }

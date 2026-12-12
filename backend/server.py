@@ -98,11 +98,17 @@ def init_db(db=DB, invites=INVITES):
             CHECK (sender_id <> recipient_id)
         );
         CREATE INDEX IF NOT EXISTS messages_pair_idx ON messages(sender_id, recipient_id, id);
+        CREATE TABLE IF NOT EXISTS attachments (
+            message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+            jpeg BLOB NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS photos (
             profile_id TEXT PRIMARY KEY REFERENCES profiles(id),
             mime TEXT NOT NULL, data BLOB NOT NULL
         );
         """)
+        if "has_photo" not in {r[1] for r in con.execute("PRAGMA table_info(messages)")}:
+            con.execute("ALTER TABLE messages ADD COLUMN has_photo INTEGER NOT NULL DEFAULT 0")
         if "share_read" not in {r[1] for r in con.execute("PRAGMA table_info(messages)")}:
             con.execute("ALTER TABLE messages ADD COLUMN share_read INTEGER NOT NULL DEFAULT 1")
         columns = {r[1] for r in con.execute("PRAGMA table_info(profiles)")}
@@ -140,6 +146,9 @@ def init_db(db=DB, invites=INVITES):
             codes.pop(pid, None)
         if removed:
             invites.write_text(json.dumps(codes, indent=2), encoding="utf-8")
+        # Give the synthetic match a sample level for single-phone demos.
+        con.execute("UPDATE profiles SET details=? WHERE id='mira' AND details='{}'",
+                    (json.dumps({"battery": 75}),))
         for pid, (topic, story) in DEMO_STORIES.items():
             con.execute("UPDATE profiles SET details=? WHERE id=? AND details='{}'",
                         (json.dumps({"topic": topic, "story": story, "showPassport": True,
@@ -162,7 +171,8 @@ def update_details(row, data):
                 raise ValueError(key)
             value = {k: v.strip() for k, v in value.items() if v.strip()}
         elif key == "battery":
-            if value not in ("", "open", "slow", "rest"):
+            # Keep legacy labels readable by existing installations.
+            if not (type(value) is int and 0 <= value <= 100) and value not in ("", "open", "slow", "rest"):
                 raise ValueError(key)
         elif key in ("topic", "story"):
             if not isinstance(value, str) or len(value) > (80 if key == "topic" else 1200):
@@ -231,7 +241,7 @@ def is_match(con, user, peer):
 
 
 def message(row, viewer=None):
-    return {"id": row["id"], "senderId": row["sender_id"],
+    return {"id": row["id"], "hasPhoto": bool(row["has_photo"]), "senderId": row["sender_id"],
             "recipientId": row["recipient_id"], "text": row["body"],
             "createdAt": row["created_at"], "read": row["read_at"] is not None and
             (viewer == row["recipient_id"] or bool(row["share_read"]))}
@@ -376,11 +386,41 @@ class Handler(BaseHTTPRequestHandler):
                                       "unreadCount": unread})
                     chats.sort(key=lambda c: c["lastMessage"]["id"] if c["lastMessage"] else 0, reverse=True)
                     return self.respond(200, {"chats": chats})
+                if path.startswith("/api/attachments/") and method == "GET":
+                    mid = int(path.removeprefix("/api/attachments/"))
+                    if not 0 < mid < 2**63:
+                        raise ValueError("Invalid message")
+                    row = con.execute("""SELECT jpeg FROM attachments a JOIN messages m ON m.id=a.message_id
+                        WHERE m.id=? AND ? IN (m.sender_id,m.recipient_id)
+                        AND EXISTS (SELECT 1 FROM likes WHERE from_id=m.sender_id AND to_id=m.recipient_id)
+                        AND EXISTS (SELECT 1 FROM likes WHERE from_id=m.recipient_id AND to_id=m.sender_id)
+                        AND NOT EXISTS (SELECT 1 FROM blocks WHERE
+                            (owner=m.sender_id AND peer=m.recipient_id) OR
+                            (owner=m.recipient_id AND peer=m.sender_id))""", (mid, user)).fetchone()
+                    if not row:
+                        return self.respond(404, {"error": "Фото недоступно"})
+                    return self.respond_photo("image/jpeg", row["jpeg"])
                 if path.startswith("/api/chats/"):
                     parts = path.split("/")
                     if len(parts) not in (4, 5) or (len(parts) == 5 and parts[4] != "read"):
                         return self.respond(404, {"error": "Неизвестный адрес"})
                     peer = parts[3]
+                    if len(parts) == 4 and method == "POST":
+                        payload = self.body_json(2_100_000)
+                        content = payload.get("text", "")
+                        if not isinstance(content, str) or len(content.strip()) > 1000:
+                            raise ValueError("Invalid text")
+                        content = content.strip()
+                        jpeg = None
+                        if "photo" in payload:
+                            if not isinstance(payload["photo"], str):
+                                raise ValueError("Invalid photo")
+                            jpeg = base64.b64decode(payload["photo"], validate=True)
+                            if not (100 <= len(jpeg) <= 1_500_000 and jpeg.startswith(b"\xff\xd8\xff")
+                                    and jpeg.endswith(b"\xff\xd9")):
+                                return self.respond(400, {"error": "Нужно фото JPEG до 1,5 МБ"})
+                        if not content and not jpeg:
+                            return self.respond(400, {"error": "Добавьте сообщение или фото"})
                     if method == "POST":
                         con.execute("BEGIN IMMEDIATE")
                     if not is_match(con, user, peer):
@@ -405,12 +445,12 @@ class Handler(BaseHTTPRequestHandler):
                             ) ORDER BY id DESC LIMIT 200""", (before, user, peer, peer, user)).fetchall()
                         return self.respond(200, {"messages": [message(r, user) for r in reversed(rows)]})
                     if len(parts) == 4 and method == "POST":
-                        content = str(self.body_json().get("text", "")).strip()
-                        if not 1 <= len(content) <= 1000:
-                            return self.respond(400, {"error": "Сообщение: от 1 до 1000 символов"})
-                        cursor = con.execute("INSERT INTO messages(sender_id,recipient_id,body) VALUES (?,?,?)",
-                                             (user, peer, content))
+                        cursor = con.execute("INSERT INTO messages(sender_id,recipient_id,body,has_photo) VALUES (?,?,?,?)",
+                                             (user, peer, content, int(jpeg is not None)))
+                        if jpeg:
+                            con.execute("INSERT INTO attachments VALUES (?,?)", (cursor.lastrowid, jpeg))
                         row = con.execute("SELECT * FROM messages WHERE id=?", (cursor.lastrowid,)).fetchone()
+                        con.commit()
                         return self.respond(201, {"message": message(row)})
                     return self.respond(404, {"error": "Неизвестный адрес"})
                 if path.startswith("/api/likes/") and method in ("POST", "DELETE"):

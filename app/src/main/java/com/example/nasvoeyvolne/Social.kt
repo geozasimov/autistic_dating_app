@@ -1,6 +1,13 @@
 package com.example.nasvoeyvolne
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.roundToInt
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -22,9 +29,13 @@ private val questions = linkedMapOf(
     "calls" to "Звонки", "sarcasm" to "Сарказм", "touch" to "Прикосновения",
     "messages" to "Частота сообщений", "plans" to "Спонтанность", "direct" to "Прямолинейность"
 )
-private val levels = linkedMapOf("open" to "Есть силы общаться", "slow" to "Отвечу позже",
-    "rest" to "Беру паузу", "" to "Скрыть статус")
-internal fun batteryText(value: String) = if (value.isEmpty()) "" else levels[value].orEmpty()
+private val spectrum = Brush.horizontalGradient(listOf(Color(0xFFD66C67), Color(0xFFF2BD59), Color(0xFF269478)))
+internal fun batteryLevel(raw: String): Int? = when (raw) {
+    "rest" -> 15
+    "slow" -> 50
+    "open" -> 90
+    else -> raw.toIntOrNull()?.takeIf { it in 0..100 }
+}
 
 @Composable
 private fun Panel(color: Color = Color.White, content: @Composable ColumnScope.() -> Unit) {
@@ -34,29 +45,60 @@ private fun Panel(color: Color = Color.White, content: @Composable ColumnScope.(
 }
 
 @Composable
-internal fun BatteryBar(me: RemoteProfile, save: SaveDetails) {
-    var open by remember { mutableStateOf(false) }
-    Surface(onClick = { open = true }, color = mint, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Моя социальная батарейка", color = sea, style = MaterialTheme.typography.labelLarge)
-                Text(batteryText(me.battery).ifEmpty { "Статус скрыт" })
+private fun LevelControl(me: RemoteProfile, save: SaveDetails) {
+    val current = batteryLevel(me.battery)
+    var level by remember(me.id, current) { mutableFloatStateOf((current ?: 50).toFloat()) }
+    Text("Моя социальная батарейка", style = MaterialTheme.typography.titleMedium, color = sea)
+    Text(if (current == null) "Скрыта · выберите уровень" else "В чатах · $current%")
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(9.dp)
+            .clip(RoundedCornerShape(8.dp)).background(spectrum))
+        Slider(value = level, onValueChange = { level = it }, valueRange = 0f..100f,
+            modifier = Modifier.semantics { contentDescription = "Мой уровень в процентах" },
+            colors = SliderDefaults.colors(thumbColor = sea,
+                activeTrackColor = Color.Transparent, inactiveTrackColor = Color.Transparent))
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Button(onClick = { save(JSONObject().put("battery", level.roundToInt())) },
+            enabled = current != level.roundToInt()) { Text("Показать ${level.roundToInt()}%") }
+        if (current != null) TextButton(onClick = { save(JSONObject().put("battery", "")) }) { Text("Скрыть") }
+    }
+    Text("Уровень видят только ваши собеседники.", style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+internal fun BatterySettings(me: RemoteProfile, save: SaveDetails) {
+    Panel { LevelControl(me, save) }
+}
+
+@Composable
+internal fun PeerLevel(peer: RemoteProfile, me: RemoteProfile, save: SaveDetails) {
+    val level = batteryLevel(peer.battery)
+    var open by remember(peer.id) { mutableStateOf(false) }
+    var edit by remember(peer.id) { mutableStateOf(false) }
+    val info = if (level == null) "Статус скрыт" else "$level%"
+    Box(Modifier.fillMaxWidth().semantics { contentDescription = "Социальная батарейка, ${peer.name}, $info" }
+        .clickable { open = true }.height(24.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFFE4EAE9))) {
+            if (level != null) {
+                Box(Modifier.fillMaxSize().background(spectrum))
+                Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(1f - level / 100f)
+                    .background(Color(0xFFE4EAE9)))
+                if (level == 0) Box(Modifier.width(4.dp).fillMaxHeight().background(Color(0xFFD66C67)))
             }
-            Text("Изменить", color = sea, fontWeight = FontWeight.Bold)
         }
     }
-    if (open) AlertDialog(onDismissRequest = { open = false }, title = { Text("Социальная батарейка") },
+    if (open) AlertDialog(
+        onDismissRequest = { open = false; edit = false },
+        title = { Text("Социальная батарейка собеседника") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Видят только собеседники во всех ваших чатах. Статус действует, пока вы его не измените.")
-                levels.forEach { (id, title) ->
-                    TextButton(onClick = {
-                        open = false
-                        save(JSONObject().put("battery", id))
-                    }) { Text((if (id == me.battery) "✓  " else "") + title) }
-                }
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${peer.name} · $info", color = sea, style = MaterialTheme.typography.titleLarge)
+                if (edit) LevelControl(me, save)
+                else TextButton(onClick = { edit = true }) { Text("Изменить мою батарейку") }
             }
-        }, confirmButton = { TextButton(onClick = { open = false }) { Text("Закрыть") } })
+        },
+        confirmButton = { TextButton(onClick = { open = false; edit = false }) { Text("Закрыть") } })
 }
 
 @Composable

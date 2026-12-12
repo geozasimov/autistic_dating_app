@@ -16,14 +16,14 @@ data class RemoteProfile(
 
 data class ChatMessage(
     val id: Long, val senderId: String, val recipientId: String,
-    val text: String, val createdAt: String, val read: Boolean
+    val text: String, val createdAt: String, val read: Boolean, val hasPhoto: Boolean = false
 )
 
 data class ChatPreview(val profile: RemoteProfile, val lastMessage: ChatMessage?, val unreadCount: Int)
 
 private fun JSONObject.toMessage() = ChatMessage(
     getLong("id"), getString("senderId"), getString("recipientId"),
-    getString("text"), getString("createdAt"), getBoolean("read")
+    getString("text"), getString("createdAt"), getBoolean("read"), optBoolean("hasPhoto")
 )
 
 private fun JSONObject.toProfile() = RemoteProfile(
@@ -80,6 +80,9 @@ class ApiClient(private val baseUrl: String, private val code: String) {
     fun sendMessage(peerId: String, text: String): ChatMessage =
         call("POST", "/api/chats/$peerId", JSONObject().put("text", text))
             .getJSONObject("message").toMessage()
+    fun sendPhoto(peerId: String, jpeg: ByteArray): ChatMessage =
+        call("POST", "/api/chats/$peerId", JSONObject().put("photo", Base64.encodeToString(jpeg, Base64.NO_WRAP)))
+            .getJSONObject("message").toMessage()
     fun markRead(peerId: String, ids: List<Long>, share: Boolean) {
         call("POST", "/api/chats/$peerId/read", JSONObject().put("share", share).put("ids", org.json.JSONArray(ids)))
     }
@@ -94,8 +97,10 @@ class ApiClient(private val baseUrl: String, private val code: String) {
     fun uploadPhoto(jpeg: ByteArray) {
         call("POST", "/api/me/photo", JSONObject().put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP)))
     }
-    fun photo(id: String): ByteArray? {
-        val connection = URL(baseUrl.trimEnd('/') + "/api/photos/$id").openConnection() as HttpURLConnection
+    fun photo(id: String) = download("/api/photos/$id")
+    fun attachment(id: Long) = download("/api/attachments/$id")
+    private fun download(path: String): ByteArray? {
+        val connection = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
         connection.connectTimeout = 8000
         connection.readTimeout = 8000
         connection.setRequestProperty("Authorization", "Bearer $code")

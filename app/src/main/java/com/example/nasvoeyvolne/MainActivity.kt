@@ -30,7 +30,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -303,6 +307,13 @@ class MainActivity : ComponentActivity() {
                     notice(if (updated.matched) "Взаимная симпатия" else "Симпатия отправлена")
                 }
             }
+            var chatPreview by remember(selectedChat?.id) { mutableStateOf<Bitmap?>(null) }
+            var pickerPeer by remember { mutableStateOf<String?>(null) }
+            val chatPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                if (uri != null && pickerPeer != null && pickerPeer == selectedChat?.id) request {
+                    chatPreview = withContext(Dispatchers.IO) { preparePhoto(uri) }
+                }
+            }
             val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
                 if (uri != null) request {
                     pendingPhoto = withContext(Dispatchers.IO) { preparePhoto(uri) }
@@ -362,7 +373,7 @@ class MainActivity : ComponentActivity() {
                                 val initialChats = withContext(Dispatchers.IO) { client.chats() }
                                 blocked = withContext(Dispatchers.IO) {
                                     try { client.blocks() } catch (e: IllegalStateException) {
-                                        error("Обновите server.py до версии 1.0 и перезапустите сервер")
+                                        error("Обновите server.py до версии 1.1 и перезапустите сервер")
                                     }
                                 }
                                 me = self
@@ -373,6 +384,22 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 } else {
+                    val recipient = selectedChat
+                    val preview = chatPreview
+                    if (recipient != null && preview != null) {
+                        PhotoPreview(preview, recipient.name, { chatPreview = null }) {
+                            if (!busy) {
+                                chatPreview = null
+                                request {
+                                    val sent = withContext(Dispatchers.IO) {
+                                        api().sendPhoto(recipient.id, compressPhoto(preview))
+                                    }
+                                    messages = mergeHistory(messages, listOf(sent))
+                                    sentId = sent.id
+                                }
+                            }
+                        }
+                    }
                     pendingPhoto?.let { photo ->
                         CropDialog(photo, { pendingPhoto = null }) { crop ->
                             pendingPhoto = null
@@ -389,7 +416,7 @@ class MainActivity : ComponentActivity() {
                             if (selectedChat == null) AppHeader(page) else ChatHeader(
                                 peer = selectedChat!!,
                                 onBlock = { selectedChat?.let { setBlock(it.id, true) } },
-                                onBack = ::closeChat
+                                me = me!!, save = saveDetails, onBack = ::closeChat
                             )
                         },
                         bottomBar = {
@@ -427,9 +454,13 @@ class MainActivity : ComponentActivity() {
                             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = deepTeal)
                             if (error.isNotBlank()) ErrorBanner(error)
                             val typing = selectedChat != null && WindowInsets.ime.getBottom(LocalDensity.current) > 0
-                            if (page == Page.CHATS && !typing) BatteryBar(me!!, saveDetails)
                             when {
                                 selectedChat != null -> Conversation(
+                                    api = api(),
+                                    pickPhoto = {
+                                        pickerPeer = selectedChat?.id
+                                        chatPicker.launch("image/*")
+                                    },
                                     onBlock = { selectedChat?.let { setBlock(it.id, true) } },
                                     peer = selectedChat!!,
                                     myId = me!!.id,
@@ -659,20 +690,33 @@ private fun AppHeader(page: Page) {
 }
 
 @Composable
-private fun ChatHeader(peer: RemoteProfile, onBack: () -> Unit, onBlock: () -> Unit) {
+private fun ChatHeader(peer: RemoteProfile, me: RemoteProfile, save: SaveDetails,
+                       onBack: () -> Unit, onBlock: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
     Surface(color = Color.White, shadowElevation = 1.dp) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onBack) { Text("← Чаты") }
-                ConfirmAction("Заблокировать", blockWarning, onBlock)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(peer.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Black)
-                Text(batteryText(peer.battery), color = secondaryText, style = MaterialTheme.typography.bodySmall)
+                    style = MaterialTheme.typography.titleMedium, color = nightInk, fontWeight = FontWeight.Bold)
+                Box {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.semantics { contentDescription = "Меню чата" }) {
+                        Text("⋮", fontSize = 24.sp)
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Заблокировать", color = danger) },
+                            onClick = { menu = false; confirm = true })
+                    }
+                }
             }
+            PeerLevel(peer, me, save)
         }
     }
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Заблокировать?") },
+        text = { Text(blockWarning) },
+        confirmButton = { Button(onClick = { confirm = false; onBlock() }) { Text("Заблокировать") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } })
 }
 
 @Composable
@@ -915,8 +959,7 @@ private fun ChatList(chats: List<ChatPreview>, api: ApiClient, onOpen: (RemotePr
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(chat.profile.name, color = nightInk, fontWeight = FontWeight.Bold)
-                                if (chat.profile.battery.isNotEmpty()) Text(batteryText(chat.profile.battery), color = deepTeal)
-                                Text(chat.lastMessage?.text ?: "Можно начать с короткого сообщения", maxLines = 1, overflow = TextOverflow.Ellipsis, color = secondaryText)
+                                Text(if (chat.lastMessage?.hasPhoto == true) "Фото" else chat.lastMessage?.text ?: "Начать разговор", maxLines = 1, overflow = TextOverflow.Ellipsis, color = secondaryText)
                             }
                             if (chat.unreadCount > 0) Badge(containerColor = deepTeal) { Text(chat.unreadCount.toString()) }
                         }
@@ -929,6 +972,7 @@ private fun ChatList(chats: List<ChatPreview>, api: ApiClient, onOpen: (RemotePr
 
 @Composable
 private fun Conversation(
+    api: ApiClient, pickPhoto: () -> Unit,
     peer: RemoteProfile,
     myId: String,
     onBlock: () -> Unit,
@@ -941,12 +985,13 @@ private fun Conversation(
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    var toolsOpen by remember { mutableStateOf(false) }
     var plan by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
     fun append(text: String) {
         val next = listOf(draft, text).filter { it.isNotBlank() }.joinToString(" ")
         overflow = next.length > 1000
-        if (!overflow) onDraft(next)
+        if (!overflow) { onDraft(next); toolsOpen = false }
     }
     if (plan) MeetingPlan(peer, 1000 - draft.length - (if (draft.isBlank()) 0 else 1), { plan = false }) {
         append(it)
@@ -960,16 +1005,14 @@ private fun Conversation(
             .collect { onVisible(it) }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
-        if (!typing) Surface(color = softTeal, modifier = Modifier.fillMaxWidth()) {
-            Text(peer.replyPace.ifBlank { "Можно отвечать в своём темпе" } + " · " + peer.communication, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(14.dp), color = nightInk)
-        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), state = listState, reverseLayout = true, contentPadding = PaddingValues(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(messages.asReversed(), key = { it.id }) { message ->
                 val mine = message.senderId == myId
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
                     Surface(shape = RoundedCornerShape(18.dp), color = if (mine) softBlue else Color.White) {
                         Column(Modifier.widthIn(max = 310.dp).padding(horizontal = 15.dp, vertical = 11.dp)) {
-                            Text(message.text, color = nightInk)
+                            if (message.hasPhoto) ChatPhoto(api, message.id)
+                            if (message.text.isNotBlank()) Text(message.text, color = nightInk)
                             Spacer(Modifier.height(4.dp))
                             Text(localTime(message.createdAt) + if (mine && message.read) " · прочитано" else "", style = MaterialTheme.typography.labelSmall, color = secondaryText)
                         }
@@ -982,23 +1025,47 @@ private fun Conversation(
             scope.launch { listState.scrollToItem(0) }
         }) { Text("К последним сообщениям") }
         if (!typing && messages.isEmpty()) Text("Пока нет сообщений. Можно начать с короткого приветствия.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = secondaryText)
-        if (!typing || overflow) Text(if (overflow) "Не хватает места. Сократите черновик." else "Шаблон добавится в черновик. Отправляете вы.", modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = secondaryText)
-        if (!typing) LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { ExitChoices(::append, onBlock) }
-            item { AssistChip(onClick = { plan = true }, label = { Text("План встречи") }) }
-            items(listOf(
-                "Уточнить" to "Можешь пояснить, что ты имеешь в виду?",
-                "Границы" to "Я пока не хочу обсуждать эту тему. Давай сменим её?",
-                "Привет" to "Привет, ${peer.name}! Удобно немного пообщаться здесь?",
-                "Темп" to "Мне комфортно отвечать без спешки. Какой темп удобен тебе?",
-                "Встреча" to "Хочешь обсудить спокойный формат первой встречи?",
-                "Пауза" to "Сейчас мне нужна пауза. Я вернусь к разговору позже."
-            )) { (label, text) -> AssistChip(onClick = { append(text) }, label = { Text(label) }) }
-        }
-        Row(Modifier.fillMaxWidth().background(Color.White).padding(12.dp), verticalAlignment = Alignment.Bottom) {
-            OutlinedTextField(value = draft, onValueChange = { overflow = false; onDraft(it) }, label = { Text("Сообщение") }, modifier = Modifier.weight(1f), maxLines = 4, supportingText = { Text("${draft.length}/1000") })
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = onSend, enabled = enabled && draft.isNotBlank(), modifier = Modifier.padding(bottom = 20.dp), shape = RoundedCornerShape(14.dp)) { Text("Отправить") }
+        if (overflow) Text("Не хватает места. Сократите черновик.", color = danger)
+        if (toolsOpen) AlertDialog(
+            onDismissRequest = { toolsOpen = false },
+            title = { Text("Добавить в чат") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Button(onClick = { toolsOpen = false; pickPhoto() }) { Text("Фото из галереи") }
+                    AssistChip(onClick = { toolsOpen = false; plan = true }, label = { Text("План встречи") })
+                    ExitChoices(::append, onBlock)
+                    Text("Добавить фразу в черновик", style = MaterialTheme.typography.labelLarge)
+                    listOf(
+                        "Уточнить" to "Можешь пояснить, что ты имеешь в виду?",
+                        "Границы" to "Я пока не хочу обсуждать эту тему. Давай сменим её?",
+                        "Привет" to "Привет, ${peer.name}! Удобно немного пообщаться здесь?",
+                        "Темп" to "Мне комфортно отвечать без спешки. Какой темп удобен тебе?",
+                        "Встреча" to "Хочешь обсудить спокойный формат первой встречи?",
+                        "Пауза" to "Сейчас мне нужна пауза. Я вернусь к разговору позже."
+                    ).forEach { (label, text) ->
+                        TextButton(onClick = { append(text) }) { Text(label) }
+                    }
+                    if (overflow) Text("Сократите черновик", color = danger)
+                }
+            },
+            confirmButton = { TextButton(onClick = { toolsOpen = false }) { Text("Закрыть") } }
+        )
+        Row(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 6.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { toolsOpen = true }, enabled = enabled,
+                modifier = Modifier.semantics { contentDescription = "Фото, шаблоны и план встречи" }) {
+                Text("+", color = deepTeal, fontSize = 30.sp)
+            }
+            Column(Modifier.weight(1f)) {
+                OutlinedTextField(value = draft, onValueChange = { overflow = false; onDraft(it) },
+                    placeholder = { Text("Сообщение") }, modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp), maxLines = 4)
+                if (draft.length >= 900) Text("${draft.length}/1000", style = MaterialTheme.typography.labelSmall)
+            }
+            IconButton(onClick = onSend, enabled = enabled && draft.isNotBlank(),
+                modifier = Modifier.semantics { contentDescription = "Отправить" }) {
+                Text("➤", fontSize = 23.sp)
+            }
         }
     }
 }
@@ -1028,6 +1095,7 @@ private fun ProfileEditor(
     var sensory by rememberSaveable(me.id) { mutableStateOf(me.sensoryPreferences) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Моя анкета", style = MaterialTheme.typography.headlineSmall, color = nightInk, fontWeight = FontWeight.Black)
+        BatterySettings(me, saveDetails)
         SearchSettings(me, saveDetails)
         PassportEditor(me, saveDetails)
         Surface(shape = RoundedCornerShape(22.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
