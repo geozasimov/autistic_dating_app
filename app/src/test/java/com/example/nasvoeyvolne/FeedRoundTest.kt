@@ -1,0 +1,37 @@
+package com.example.nasvoeyvolne
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class FeedRoundTest {
+    private val liked = RemoteProfile("mira", "Mira", 25, "", "", "", likedByMe = true, matched = true)
+    private val other = liked.copy(id = "friend", likedByMe = false, matched = false)
+    private val profiles = listOf(liked, other)
+
+    @Test fun everyProfileLikedCanBeReplayedRepeatedly() {
+        val allLiked = profiles.map { it.copy(likedByMe = true) }
+        var round = FeedRound()
+        repeat(3) {
+            assertEquals(allLiked, round.available(allLiked))
+            allLiked.forEach { round = round.advance(it.id) }
+            assertTrue(round.available(allLiked).isEmpty())
+            assertFalse(round.canUndo)
+            round = round.restart()
+        }
+    }
+
+    @Test fun mixedPassRestoresBothProfilesAndClearsUndo() {
+        val end = FeedRound().advance(liked.id).skip(other.id)
+        assertTrue(end.available(profiles).isEmpty())
+        assertEquals(listOf(other), end.undo().available(profiles))
+        assertEquals(profiles, end.restart().available(profiles))
+        assertFalse(end.restart().canUndo)
+    }
+
+    @Test fun allSkippedAndUndoAfterLike() {
+        val skipped = FeedRound().skip(liked.id).skip(other.id)
+        assertEquals(profiles, skipped.restart().available(profiles))
+        val afterLike = skipped.undo().advance(other.id)
+        assertEquals(listOf(liked), afterLike.undo().available(profiles))
+    }
+}

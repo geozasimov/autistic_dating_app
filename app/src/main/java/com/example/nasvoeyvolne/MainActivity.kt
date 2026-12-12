@@ -50,7 +50,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
@@ -169,7 +169,7 @@ class MainActivity : ComponentActivity() {
             var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
             var selectedChat by remember { mutableStateOf<RemoteProfile?>(null) }
             var page by remember { mutableStateOf(Page.FEED) }
-            var seen by remember { mutableStateOf<Set<String>>(emptySet()) }
+            var round by remember { mutableStateOf(FeedRound()) }
             var matchId by remember { mutableStateOf("") }
             var matchName by remember { mutableStateOf("") }
             var error by remember { mutableStateOf("") }
@@ -186,7 +186,6 @@ class MainActivity : ComponentActivity() {
                 android.widget.Toast.makeText(this@MainActivity, text, android.widget.Toast.LENGTH_SHORT).show()
             }
             var photoVersion by remember { mutableIntStateOf(0) }
-            var reducedMotion by remember { mutableStateOf(prefs.getBoolean("reducedMotion", true)) }
             val scope = rememberCoroutineScope()
 
             fun api() = ApiClient(server.trim(), code.trim())
@@ -286,19 +285,19 @@ class MainActivity : ComponentActivity() {
                                     NavigationBarItem(
                                         enabled = !busy, selected = page == Page.FEED,
                                         onClick = { page = Page.FEED },
-                                        icon = { Text("01", fontWeight = FontWeight.Bold) },
+                                        icon = { Icon(painterResource(R.drawable.nav_feed), contentDescription = null) },
                                         label = { Text("Лента") }
                                     )
                                     NavigationBarItem(
                                         enabled = !busy, selected = page == Page.CHATS,
                                         onClick = { page = Page.CHATS },
-                                        icon = { Text("02", fontWeight = FontWeight.Bold) },
+                                        icon = { Icon(painterResource(R.drawable.nav_chat), contentDescription = null) },
                                         label = { Text("Чаты") }
                                     )
                                     NavigationBarItem(
                                         enabled = !busy, selected = page == Page.PROFILE,
                                         onClick = { page = Page.PROFILE },
-                                        icon = { Text("03", fontWeight = FontWeight.Bold) },
+                                        icon = { Icon(painterResource(R.drawable.nav_profile), contentDescription = null) },
                                         label = { Text("Моя анкета") }
                                     )
                                 }
@@ -314,7 +313,6 @@ class MainActivity : ComponentActivity() {
                                     myId = me!!.id,
                                     messages = messages,
                                     draft = draft,
-                                    reducedMotion = reducedMotion,
                                     onDraft = { drafts[selectedChat!!.id] = it.take(1000) },
                                     onVisible = { visible = it },
                                     more = more,
@@ -340,16 +338,15 @@ class MainActivity : ComponentActivity() {
                                     enabled = !busy
                                 )
                                 page == Page.FEED -> {
-                                    val available = profiles.filter { !it.likedByMe && it.id !in seen }
-                                        .sortedBy { when (it.id) { "mira" -> 0; "alex" -> 1; "sasha" -> 2; else -> 3 } }
+                                    val available = round.available(profiles)
                                     FeedScreen(
                                         me = me!!, photos = photos, swipes = swipes,
                                         likes = profiles.filter { it.likedByMe },
-                                        onUndo = if (seen.isEmpty()) null else ({ seen = seen - seen.last() }),
+                                        onUndo = if (round.canUndo) ({ round = round.undo() }) else null,
                                         onUnlike = { person -> request {
                                             val updated = withContext(Dispatchers.IO) { api().like(person.id, false) }
                                             profiles = profiles.map { if (it.id == person.id) updated else it }
-                                            seen = seen - person.id
+                                            round = round.restore(person.id)
                                             matchName = ""
                                             chats = withContext(Dispatchers.IO) { api().chats() }
                                         } },
@@ -362,14 +359,20 @@ class MainActivity : ComponentActivity() {
                                             matchName = ""
                                         },
                                         onReset = {
-                                            seen = emptySet()
+                                            round = round.restart()
+                                            matchName = ""
                                             request { profiles = withContext(Dispatchers.IO) { api().profiles() } }
                                         },
-                                        onSkip = { person -> seen = seen + person.id },
+                                        onSkip = { person ->
+                                            matchName = ""
+                                            round = if (person.likedByMe) round.advance(person.id) else round.skip(person.id)
+                                        },
                                         onLike = { person ->
                                             request {
                                                 val updated = withContext(Dispatchers.IO) { api().like(person.id, true) }
                                                 profiles = profiles.map { if (it.id == person.id) updated else it }
+                                                round = round.advance(person.id)
+                                                matchName = ""
                                                 if (updated.matched) {
                                                     matchId = updated.id
                                                     matchName = updated.name
@@ -391,11 +394,6 @@ class MainActivity : ComponentActivity() {
                                     me = me!!,
                                     api = api(),
                                     photoVersion = photoVersion,
-                                    reducedMotion = reducedMotion,
-                                    onReducedMotionChange = {
-                                        reducedMotion = it
-                                        prefs.edit().putBoolean("reducedMotion", it).apply()
-                                    },
                                     swipes = swipes, photos = photos, receipts = receipts,
                                     setOption = { option, value ->
                                         when (option) {
@@ -419,7 +417,7 @@ class MainActivity : ComponentActivity() {
                                             drafts.clear()
                                             profiles = emptyList()
                                             chats = emptyList()
-                                            seen = emptySet()
+                                            round = round.restart()
                                             matchName = ""
                                             page = Page.FEED
                                             closeChat()
@@ -573,8 +571,10 @@ private fun FeedScreen(
     api: ApiClient,
     enabled: Boolean
 ) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(available.firstOrNull()?.id) { scroll.scrollTo(0) }
     val viewed = (profilesCount - available.size).coerceAtLeast(0).coerceAtMost(profilesCount)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Surface(shape = RoundedCornerShape(20.dp), color = softBlue, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Сначала ясность", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Bold)
@@ -607,7 +607,7 @@ private fun FeedScreen(
             Surface(shape = RoundedCornerShape(22.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Все анкеты просмотрены", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Bold)
-                    Text("Можно остановиться или начать просмотр заново — выбор за вами.", color = secondaryText)
+                    Text("Покажем все анкеты заново. Симпатии и чаты сохранятся.", color = secondaryText)
                     OutlinedButton(onClick = onReset, enabled = enabled) { Text("Начать сначала") }
                 }
             }
@@ -645,7 +645,10 @@ private fun SwipeProfile(me: RemoteProfile, photos: Boolean, swipes: Boolean, pe
                         onDragCancel = { drag = 0f },
                         onHorizontalDrag = { change, amount -> change.consume(); drag += amount },
                         onDragEnd = {
-                            if (drag > 72.dp.toPx()) onLike() else if (drag < -72.dp.toPx()) onSkip()
+                            when {
+                                drag > 72.dp.toPx() && !person.likedByMe -> onLike()
+                                kotlin.math.abs(drag) > 72.dp.toPx() -> onSkip()
+                            }
                             drag = 0f
                         }
                     )
@@ -672,11 +675,17 @@ private fun SwipeProfile(me: RemoteProfile, photos: Boolean, swipes: Boolean, pe
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = onSkip, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Пропустить") }
-            Button(onClick = onLike, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Мне интересно") }
+        if (person.likedByMe) {
+            Text(if (person.matched) "Взаимная симпатия · чат открыт" else "Вы уже отправили симпатию", color = deepTeal)
+            Button(onClick = onSkip, enabled = enabled, modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(16.dp)) { Text("Дальше") }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = onSkip, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Пропустить") }
+                Button(onClick = onLike, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Мне интересно") }
+            }
+            Text(if (swipes) "Влево — пропустить, вправо — проявить интерес." else "Свайпы отключены.", color = secondaryText, style = MaterialTheme.typography.bodySmall)
         }
-        Text(if (swipes) "Влево — пропустить, вправо — проявить интерес." else "Свайпы отключены.", color = secondaryText, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -728,7 +737,6 @@ private fun Conversation(
     myId: String,
     messages: List<ChatMessage>,
     draft: String,
-    reducedMotion: Boolean,
     more: Boolean, onOlder: () -> Unit, onVisible: (List<Long>) -> Unit,
     onDraft: (String) -> Unit,
     onSend: () -> Unit,
@@ -771,7 +779,7 @@ private fun Conversation(
             if (more) item { TextButton(onClick = onOlder, enabled = enabled) { Text("Предыдущие сообщения") } }
         }
         if (listState.firstVisibleItemIndex > 0) TextButton(onClick = {
-            scope.launch { if (reducedMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0) }
+            scope.launch { listState.scrollToItem(0) }
         }) { Text("К последним сообщениям") }
         if (messages.isEmpty()) Text("Пока нет сообщений. Можно начать с короткого приветствия.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = secondaryText)
         Text(if (overflow) "Не хватает места. Сократите черновик." else "Шаблон добавится в черновик. Отправляете вы.", modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = secondaryText)
@@ -799,8 +807,6 @@ private fun ProfileEditor(
     me: RemoteProfile,
     api: ApiClient,
     photoVersion: Int,
-    reducedMotion: Boolean,
-    onReducedMotionChange: (Boolean) -> Unit,
     photos: Boolean, swipes: Boolean, receipts: Boolean,
     setOption: (String, Boolean) -> Unit,
     onDeletePhoto: () -> Unit,
@@ -839,15 +845,6 @@ private fun ProfileEditor(
                 OutlinedTextField(pace, { pace = it }, label = { Text("Темп ответов · можно пусто") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(sensory, { sensory = it }, label = { Text("Комфортная обстановка · можно пусто") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(meeting, { meeting = it }, label = { Text("Формат первой встречи") }, modifier = Modifier.fillMaxWidth())
-            }
-        }
-        Surface(shape = RoundedCornerShape(22.dp), color = softApricot, modifier = Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Меньше анимации", color = nightInk, fontWeight = FontWeight.Bold)
-                    Text("Спокойная прокрутка и меньше движения на экране.", color = secondaryText)
-                }
-                Switch(checked = reducedMotion, onCheckedChange = onReducedMotionChange)
             }
         }
         Text("На этом устройстве", color = deepTeal, fontWeight = FontWeight.Bold)
