@@ -41,6 +41,16 @@ DEMO_PURPOSES = {
 }
 
 
+DEMO_STORIES = {
+    "lisa": ("Растения", "Выращиваю папоротники из спор. Могу часами обсуждать, как устроить маленький лес в банке."),
+    "ilya": ("Настольные игры", "Рисую карты для своих кампаний. Хочу попробовать игру, в которой все вместе строят город."),
+    "aya": ("Наука", "Собираю старые карты звёздного неба и ищу, как менялись названия созвездий."),
+    "timur": ("Программирование", "Пишу на Python планировщик велопрогулок. Сейчас учу его находить дорожки вдоль воды."),
+    "vera": ("Коллекционирование", "Собираю керамических котов из разных городов. У каждого есть история."),
+    "lev": ("Музыка", "Записываю шум электричек и превращаю его в ритм. Обожаю обсуждать синтезаторы."),
+}
+
+
 def digest(code):
     return hashlib.sha256(code.encode("utf-8")).hexdigest()
 
@@ -61,6 +71,12 @@ def init_db(db=DB, invites=INVITES):
     db.parent.mkdir(parents=True, exist_ok=True)
     with connect(db) as con:
         con.executescript("""
+        CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS blocks (
+            owner TEXT REFERENCES profiles(id) ON DELETE CASCADE,
+            peer TEXT REFERENCES profiles(id) ON DELETE CASCADE,
+            label TEXT NOT NULL, PRIMARY KEY(owner,peer), CHECK(owner<>peer)
+        );
         CREATE TABLE IF NOT EXISTS profiles (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, age INTEGER NOT NULL,
             interests TEXT NOT NULL, communication TEXT NOT NULL,
@@ -90,6 +106,9 @@ def init_db(db=DB, invites=INVITES):
         if "share_read" not in {r[1] for r in con.execute("PRAGMA table_info(messages)")}:
             con.execute("ALTER TABLE messages ADD COLUMN share_read INTEGER NOT NULL DEFAULT 1")
         columns = {r[1] for r in con.execute("PRAGMA table_info(profiles)")}
+        if "details" not in columns:
+            con.execute("ALTER TABLE profiles ADD COLUMN details TEXT NOT NULL DEFAULT '{}'")
+        removed = {row[0] for row in con.execute("SELECT id FROM removed")}
         if "purpose" not in columns:
             con.execute("ALTER TABLE profiles ADD COLUMN purpose TEXT NOT NULL DEFAULT ''")
         if "reply_pace" not in columns:
@@ -101,6 +120,8 @@ def init_db(db=DB, invites=INVITES):
                 con.execute("UPDATE profiles SET reply_pace=?, sensory_preferences=? WHERE id=?",
                             (row[6], row[7], row[0]))
         for row in SEED:
+            if row[0] in removed:
+                continue
             con.execute("INSERT OR IGNORE INTO profiles (id,name,age,interests,communication,first_meeting,reply_pace,sensory_preferences,purpose) VALUES (?,?,?,?,?,?,?,?,?)",
                         (*row, DEMO_PURPOSES.get(row[0], "")))
         if not invites.exists():
@@ -109,16 +130,59 @@ def init_db(db=DB, invites=INVITES):
             for pid, code in codes.items():
                 con.execute("UPDATE profiles SET invite_hash=? WHERE id=?", (digest(code), pid))
             # One synthetic example makes the mutual-interest path easy to show.
-            con.execute("INSERT OR IGNORE INTO likes VALUES ('mira','you')")
+            if "you" not in removed:
+                con.execute("INSERT OR IGNORE INTO likes VALUES ('mira','you')")
         else:
             codes = json.loads(invites.read_text(encoding="utf-8"))
             for pid, code in codes.items():
                 con.execute("UPDATE profiles SET invite_hash=? WHERE id=?", (digest(code), pid))
+        for pid in removed:
+            codes.pop(pid, None)
+        if removed:
+            invites.write_text(json.dumps(codes, indent=2), encoding="utf-8")
+        for pid, (topic, story) in DEMO_STORIES.items():
+            con.execute("UPDATE profiles SET details=? WHERE id=? AND details='{}'",
+                        (json.dumps({"topic": topic, "story": story, "showPassport": True,
+                         "passport": {"calls": "Сначала договоримся в чате", "messages": "Можно отвечать в своём темпе"}}), pid))
     return codes
 
 
-def profile(row):
-    return {"id": row["id"], "name": row["name"], "age": row["age"],
+PASSPORT = {"calls", "sarcasm", "touch", "messages", "plans", "direct"}
+
+
+def update_details(row, data):
+    details = json.loads(row["details"])
+    for key, value in data.items():
+        if key in ("paused", "showPassport"):
+            if type(value) is not bool:
+                raise ValueError(key)
+        elif key == "passport":
+            if not isinstance(value, dict) or not value.keys() <= PASSPORT or any(
+                    not isinstance(v, str) or len(v) > 160 for v in value.values()):
+                raise ValueError(key)
+            value = {k: v.strip() for k, v in value.items() if v.strip()}
+        elif key == "battery":
+            if value not in ("", "open", "slow", "rest"):
+                raise ValueError(key)
+        elif key in ("topic", "story"):
+            if not isinstance(value, str) or len(value) > (80 if key == "topic" else 1200):
+                raise ValueError(key)
+            value = value.strip()
+        else:
+            raise ValueError(key)
+        details[key] = value
+    if bool(details.get("topic")) != bool(details.get("story")):
+        raise ValueError("Incomplete interest")
+    return json.dumps(details)
+
+
+def profile(row, audience="self"):
+    details = json.loads(row["details"])
+    if audience != "self" and not details.get("showPassport"):
+        details.pop("passport", None)
+    if audience == "feed":
+        details.pop("battery", None)
+    return {**details, "id": row["id"], "name": row["name"], "age": row["age"],
             "interests": row["interests"], "communication": row["communication"],
             "firstMeeting": row["first_meeting"], "replyPace": row["reply_pace"],
             "purpose": row["purpose"], "sensoryPreferences": row["sensory_preferences"]}
@@ -131,15 +195,36 @@ def authenticate(con, code):
     return row["id"] if row else None
 
 
-def profiles_for(con, user):
+def blocked(con, user, peer):
+    return con.execute("SELECT 1 FROM blocks WHERE (owner=? AND peer=?) OR (owner=? AND peer=?)",
+                       (user, peer, peer, user)).fetchone() is not None
+
+
+def paused(con, user):
+    row = con.execute("SELECT details FROM profiles WHERE id=?", (user,)).fetchone()
+    return not row or json.loads(row[0]).get("paused", False)
+
+
+def profiles_for(con, user, chats=False):
+    if not chats and paused(con, user):
+        return []
     rows = con.execute("SELECT * FROM profiles WHERE id<>? ORDER BY id", (user,)).fetchall()
     outgoing = {r[0] for r in con.execute("SELECT to_id FROM likes WHERE from_id=?", (user,))}
     incoming = {r[0] for r in con.execute("SELECT from_id FROM likes WHERE to_id=?", (user,))}
-    return [{**profile(r), "likedByMe": r["id"] in outgoing,
-             "matched": r["id"] in outgoing and r["id"] in incoming} for r in rows]
+    result = []
+    for row in rows:
+        pid = row["id"]
+        match = pid in outgoing and pid in incoming
+        if blocked(con, user, pid) or (not match if chats else json.loads(row["details"]).get("paused")):
+            continue
+        result.append({**profile(row, "chat" if chats else "feed"),
+                       "likedByMe": pid in outgoing, "matched": match})
+    return result
 
 
 def is_match(con, user, peer):
+    if blocked(con, user, peer):
+        return False
     return con.execute("""SELECT 1 FROM likes a JOIN likes b
         ON a.from_id=b.to_id AND a.to_id=b.from_id
         WHERE a.from_id=? AND a.to_id=?""", (user, peer)).fetchone() is not None
@@ -199,6 +284,40 @@ class Handler(BaseHTTPRequestHandler):
                 user = authenticate(con, code)
                 if not user:
                     return self.respond(401, {"error": "Нужен код приглашения"})
+                if path == "/api/me/details" and method == "PUT":
+                    payload = self.body_json()
+                    con.execute("BEGIN IMMEDIATE")
+                    row = con.execute("SELECT * FROM profiles WHERE id=?", (user,)).fetchone()
+                    if not row:
+                        return self.respond(401, {"error": "Анкета удалена"})
+                    con.execute("UPDATE profiles SET details=? WHERE id=?", (update_details(row, payload), user))
+                    return self.respond(200, {"me": profile(con.execute("SELECT * FROM profiles WHERE id=?", (user,)).fetchone())})
+                if path == "/api/me" and method == "DELETE":
+                    con.execute("BEGIN IMMEDIATE")
+                    con.execute("INSERT OR IGNORE INTO removed VALUES (?)", (user,))
+                    con.execute("DELETE FROM messages WHERE sender_id=? OR recipient_id=?", (user, user))
+                    con.execute("DELETE FROM likes WHERE from_id=? OR to_id=?", (user, user))
+                    con.execute("DELETE FROM photos WHERE profile_id=?", (user,))
+                    con.execute("DELETE FROM profiles WHERE id=?", (user,))
+                    con.commit()
+                    return self.respond(200, {"ok": True})
+                if path == "/api/blocks" and method == "GET":
+                    rows = con.execute("SELECT peer,label FROM blocks WHERE owner=?", (user,))
+                    return self.respond(200, {"names": {r[0]: r[1] for r in rows}})
+                if path.startswith("/api/blocks/") and method in ("POST", "DELETE"):
+                    target = path.removeprefix("/api/blocks/")
+                    con.execute("BEGIN IMMEDIATE")
+                    if target == user or not con.execute("SELECT 1 FROM profiles WHERE id=?", (target,)).fetchone():
+                        return self.respond(404, {"error": "Анкета недоступна"})
+                    if method == "POST":
+                        if not is_match(con, user, target) and (blocked(con, user, target) or paused(con, target)):
+                            return self.respond(403, {"error": "Анкета недоступна"})
+                        con.execute("INSERT OR IGNORE INTO blocks SELECT ?,id,name FROM profiles WHERE id=?", (user, target))
+                        con.execute("DELETE FROM likes WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)",
+                                    (user, target, target, user))
+                    else:
+                        con.execute("DELETE FROM blocks WHERE owner=? AND peer=?", (user, target))
+                    return self.respond(200, {"ok": True})
                 if path == "/api/me/photo" and method == "DELETE":
                     con.execute("DELETE FROM photos WHERE profile_id=?", (user,))
                     return self.respond(200, {"ok": True})
@@ -215,6 +334,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200, {"ok": True})
                 if path.startswith("/api/photos/") and method == "GET":
                     target = path.removeprefix("/api/photos/")
+                    if user != target and (blocked(con, user, target) or (
+                            (paused(con, target) or paused(con, user)) and not is_match(con, user, target))):
+                        return self.respond(404, {"error": "Фото недоступно"})
                     row = con.execute("SELECT mime,data FROM photos WHERE profile_id=?", (target,)).fetchone()
                     return self.respond_photo(row["mime"], row["data"]) if row else self.respond(404, {"error": "Фото не найдено"})
                 if path == "/api/me" and method == "GET":
@@ -244,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200, {"profiles": profiles_for(con, user)})
                 if path == "/api/chats" and method == "GET":
                     chats = []
-                    for peer in (p for p in profiles_for(con, user) if p["matched"]):
+                    for peer in profiles_for(con, user, chats=True):
                         last = con.execute("""SELECT * FROM messages WHERE
                             (sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?)
                             ORDER BY id DESC LIMIT 1""", (user, peer["id"], peer["id"], user)).fetchone()
@@ -259,6 +381,8 @@ class Handler(BaseHTTPRequestHandler):
                     if len(parts) not in (4, 5) or (len(parts) == 5 and parts[4] != "read"):
                         return self.respond(404, {"error": "Неизвестный адрес"})
                     peer = parts[3]
+                    if method == "POST":
+                        con.execute("BEGIN IMMEDIATE")
                     if not is_match(con, user, peer):
                         return self.respond(403, {"error": "Переписка доступна после взаимной симпатии"})
                     if len(parts) == 5 and method == "POST":
@@ -291,13 +415,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(404, {"error": "Неизвестный адрес"})
                 if path.startswith("/api/likes/") and method in ("POST", "DELETE"):
                     target = path.removeprefix("/api/likes/")
+                    con.execute("BEGIN IMMEDIATE")
+                    if blocked(con, user, target) or (method == "POST" and (paused(con, user) or paused(con, target))):
+                        return self.respond(403, {"error": "Знакомство недоступно"})
                     if target == user or not con.execute("SELECT 1 FROM profiles WHERE id=?", (target,)).fetchone():
                         return self.respond(400, {"error": "Профиль не найден"})
                     if method == "POST":
                         con.execute("INSERT OR IGNORE INTO likes VALUES (?,?)", (user, target))
                     else:
                         con.execute("DELETE FROM likes WHERE from_id=? AND to_id=?", (user, target))
-                    item = next(p for p in profiles_for(con, user) if p["id"] == target)
+                    item = next((p for p in profiles_for(con, user) if p["id"] == target), {"id": target})
                     return self.respond(200, {"profile": item})
                 return self.respond(404, {"error": "Неизвестный адрес"})
         except (ValueError, json.JSONDecodeError):

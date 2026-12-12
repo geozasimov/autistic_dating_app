@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -123,7 +125,8 @@ private fun photoId(id: String): Int? = when (id) {
     else -> null
 }
 
-private enum class Page { FEED, CHATS, PROFILE }
+internal val demoIds = portraitCells + listOf("mira", "alex", "sasha")
+private enum class Page { FEED, CHATS, PROFILE, INTERESTS }
 
 private object AutiDateTheme {
     @Composable
@@ -217,7 +220,10 @@ class MainActivity : ComponentActivity() {
                     finally { busy = false }
                 }
             }
+            var blocked by remember { mutableStateOf(emptyMap<String, String>()) }
+            var sentId by remember { mutableStateOf<Long?>(null) }
             fun openChat(peer: RemoteProfile) {
+                sentId = null
                 selectedChat = peer
                 page = Page.CHATS
                 visible = emptyList()
@@ -235,7 +241,68 @@ class MainActivity : ComponentActivity() {
                 if (selectedChat != null) closeChat() else if (!busy) page = Page.FEED
             }
             var pendingPhoto by remember { mutableStateOf<Bitmap?>(null) }
-            var sentId by remember { mutableStateOf<Long?>(null) }
+            fun signOut() {
+                editor.removeState(me!!.id)
+                editor.removeState("interests-" + me!!.id)
+                code = ""
+                drafts.clear()
+                profiles = emptyList()
+                chats = emptyList()
+                blocked = emptyMap()
+                round = round.restart()
+                matchName = ""
+                page = Page.FEED
+                pendingPhoto = null
+                selectedChat = null
+                messages = emptyList()
+                sentId = null
+                visible = emptyList()
+                error = ""
+                me = null
+            }
+            val saveDetails: SaveDetails = { data ->
+                request {
+                    val client = api()
+                    me = withContext(Dispatchers.IO) { client.updateDetails(data) }
+                    if (data.has("paused")) {
+                        round = round.restart()
+                        matchName = ""
+                        profiles = emptyList()
+                        profiles = withContext(Dispatchers.IO) { client.profiles() }
+                    }
+                    notice("Сохранено")
+                }
+            }
+            fun setBlock(id: String, value: Boolean) {
+                request {
+                    val client = api()
+                    withContext(Dispatchers.IO) { client.block(id, value) }
+                    if (value) {
+                        blocked = blocked + (id to (selectedChat?.name ?: id))
+                        drafts.remove(id)
+                        selectedChat = null
+                        messages = emptyList()
+                        visible = emptyList()
+                        profiles = profiles.filterNot { it.id == id }
+                        chats = chats.filterNot { it.profile.id == id }
+                        matchName = ""
+                        notice("Пользователь заблокирован")
+                    } else {
+                        blocked = blocked - id
+                        round = round.restore(id)
+                        profiles = withContext(Dispatchers.IO) { client.profiles() }
+                        notice("Блокировка снята")
+                    }
+                }
+            }
+            fun likeInterest(person: RemoteProfile) {
+                request {
+                    val updated = withContext(Dispatchers.IO) { api().like(person.id, true) }
+                    profiles = profiles.map { if (it.id == person.id) updated else it }
+                    if (updated.matched) chats = withContext(Dispatchers.IO) { api().chats() }
+                    notice(if (updated.matched) "Взаимная симпатия" else "Симпатия отправлена")
+                }
+            }
             val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
                 if (uri != null) request {
                     pendingPhoto = withContext(Dispatchers.IO) { preparePhoto(uri) }
@@ -247,10 +314,18 @@ class MainActivity : ComponentActivity() {
                 while (true) {
                     try {
                         val current = api()
-                        if (page == Page.CHATS && hasWindowFocus()) {
+                        if (page in listOf(Page.FEED, Page.INTERESTS) && hasWindowFocus() && !busy) {
+                            val refreshed = withContext(Dispatchers.IO) { current.profiles() }
+                            if (!busy) profiles = refreshed
+                        }
+                        if (page == Page.CHATS && hasWindowFocus() && !busy) {
                             val peer = selectedChat
-                            chats = withContext(Dispatchers.IO) { current.chats() }
-                            if (peer != null && chats.any { it.profile.id == peer.id }) {
+                            val updatedChats = withContext(Dispatchers.IO) { current.chats() }
+                            if (!busy) chats = updatedChats
+                            if (peer != null) updatedChats.find { it.profile.id == peer.id }?.let {
+                                if (!busy) selectedChat = it.profile
+                            }
+                            if (peer != null && !busy && chats.any { it.profile.id == peer.id }) {
                                 val latest = withContext(Dispatchers.IO) { current.messages(peer.id) }
                                 if (messages.isEmpty()) more = latest.size == 200
                                 messages = mergeHistory(messages, latest)
@@ -259,7 +334,10 @@ class MainActivity : ComponentActivity() {
                                     withContext(Dispatchers.IO) { current.markRead(peer.id, ids, receipts) }
                                 }
                             }
-                            if (peer != null && chats.none { it.profile.id == peer.id }) closeChat()
+                            if (peer != null && chats.none { it.profile.id == peer.id } && !busy) {
+                                drafts.remove(peer.id)
+                                closeChat()
+                            }
                             if (!busy) error = ""
                         }
                     } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Не удалось обновить данные" }
@@ -282,6 +360,11 @@ class MainActivity : ComponentActivity() {
                                 val self = withContext(Dispatchers.IO) { client.login() }
                                 val list = withContext(Dispatchers.IO) { client.profiles() }
                                 val initialChats = withContext(Dispatchers.IO) { client.chats() }
+                                blocked = withContext(Dispatchers.IO) {
+                                    try { client.blocks() } catch (e: IllegalStateException) {
+                                        error("Обновите server.py до версии 1.0 и перезапустите сервер")
+                                    }
+                                }
                                 me = self
                                 profiles = list
                                 chats = initialChats
@@ -305,6 +388,7 @@ class MainActivity : ComponentActivity() {
                         topBar = {
                             if (selectedChat == null) AppHeader(page) else ChatHeader(
                                 peer = selectedChat!!,
+                                onBlock = { selectedChat?.let { setBlock(it.id, true) } },
                                 onBack = ::closeChat
                             )
                         },
@@ -327,7 +411,13 @@ class MainActivity : ComponentActivity() {
                                         enabled = !busy, selected = page == Page.PROFILE,
                                         onClick = { page = Page.PROFILE },
                                         icon = { Icon(painterResource(R.drawable.nav_profile), contentDescription = null) },
-                                        label = { Text("Моя анкета") }
+                                        label = { Text("Анкета") }
+                                    )
+                                    NavigationBarItem(
+                                        enabled = !busy, selected = page == Page.INTERESTS,
+                                        onClick = { page = Page.INTERESTS },
+                                        icon = { Icon(painterResource(R.drawable.nav_interests), contentDescription = null) },
+                                        label = { Text("Интересы") }
                                     )
                                 }
                             }
@@ -336,11 +426,14 @@ class MainActivity : ComponentActivity() {
                         Column(Modifier.fillMaxSize().padding(padding)) {
                             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = deepTeal)
                             if (error.isNotBlank()) ErrorBanner(error)
+                            val typing = selectedChat != null && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+                            if (page == Page.CHATS && !typing) BatteryBar(me!!, saveDetails)
                             when {
                                 selectedChat != null -> Conversation(
+                                    onBlock = { selectedChat?.let { setBlock(it.id, true) } },
                                     peer = selectedChat!!,
                                     myId = me!!.id,
-                                    sentId = sentId, messages = messages,
+                                    typing = typing, sentId = sentId, messages = messages,
                                     draft = draft,
                                     onDraft = { drafts[selectedChat!!.id] = it.take(1000) },
                                     onVisible = { visible = it },
@@ -367,6 +460,10 @@ class MainActivity : ComponentActivity() {
                                     },
                                     enabled = !busy
                                 )
+                                page == Page.INTERESTS -> editor.SaveableStateProvider("interests-" + me!!.id) {
+                                    InterestsPage(me!!, profiles, saveDetails, ::likeInterest, ::openChat, !busy)
+                                }
+                                page == Page.FEED && me!!.paused -> SearchSettings(me!!, saveDetails)
                                 page == Page.FEED -> {
                                     val available = round.available(profiles)
                                     FeedScreen(
@@ -424,6 +521,13 @@ class MainActivity : ComponentActivity() {
                                     me = me!!,
                                     api = api(),
                                     photoVersion = photoVersion,
+                                    saveDetails = saveDetails, blocked = blocked,
+                                    unblock = { setBlock(it, false) },
+                                    deleteAccount = { request {
+                                        withContext(Dispatchers.IO) { api().deleteAccount() }
+                                        signOut()
+                                        notice("Анкета удалена")
+                                    } },
                                     swipes = swipes, photos = photos, receipts = receipts,
                                     setOption = { option, value ->
                                         when (option) {
@@ -440,20 +544,7 @@ class MainActivity : ComponentActivity() {
                                     } },
                                     onPickPhoto = { photoPicker.launch("image/*") },
                                     onSave = { updated -> request { me = withContext(Dispatchers.IO) { api().updateMe(updated) }; notice("Анкета сохранена") } },
-                                    onLogout = {
-                                        if (!busy) {
-                                            editor.removeState(me!!.id)
-                                            code = ""
-                                            drafts.clear()
-                                            profiles = emptyList()
-                                            chats = emptyList()
-                                            round = round.restart()
-                                            matchName = ""
-                                            page = Page.FEED
-                                            closeChat()
-                                            me = null
-                                        }
-                                    }
+                                    onLogout = { if (!busy) signOut() }
                                 ) }
                             }
                         }
@@ -558,7 +649,7 @@ private fun AppHeader(page: Page) {
             Column {
                 Text("АутиДейт", color = nightInk, fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleLarge)
                 Text(
-                    when (page) { Page.FEED -> "Лента без спешки"; Page.CHATS -> "Переписка в своём темпе"; Page.PROFILE -> "Ваши правила общения" },
+                    when (page) { Page.FEED -> "Лента без спешки"; Page.CHATS -> "Переписка в своём темпе"; Page.PROFILE -> "Ваши правила общения"; Page.INTERESTS -> "Специальные интересы" },
                     color = secondaryText,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -568,13 +659,17 @@ private fun AppHeader(page: Page) {
 }
 
 @Composable
-private fun ChatHeader(peer: RemoteProfile, onBack: () -> Unit) {
+private fun ChatHeader(peer: RemoteProfile, onBack: () -> Unit, onBlock: () -> Unit) {
     Surface(color = Color.White, shadowElevation = 1.dp) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-            TextButton(onClick = onBack) { Text("← Вернуться к чатам") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = onBack) { Text("← Чаты") }
+                ConfirmAction("Заблокировать", blockWarning, onBlock)
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(peer.name, style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Black)
-                Text("без правильной скорости ответа", color = secondaryText, style = MaterialTheme.typography.bodySmall)
+                Text(peer.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Black)
+                Text(batteryText(peer.battery), color = secondaryText, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -778,6 +873,7 @@ private fun SwipeProfile(me: RemoteProfile, photos: Boolean, swipes: Boolean, pe
                 if (shared.isNotEmpty()) Surface(color = softTeal, shape = RoundedCornerShape(14.dp)) {
                     Text("Общие интересы · " + shared.joinToString(), Modifier.padding(12.dp), color = deepTeal)
                 }
+                PassportView(person)
                 if (person.purpose.isNotBlank()) PreferenceLine("Цель знакомства", person.purpose)
                 PreferenceLine("Общение", person.communication)
                 PreferenceLine("Первая встреча", person.firstMeeting)
@@ -819,6 +915,7 @@ private fun ChatList(chats: List<ChatPreview>, api: ApiClient, onOpen: (RemotePr
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(chat.profile.name, color = nightInk, fontWeight = FontWeight.Bold)
+                                if (chat.profile.battery.isNotEmpty()) Text(batteryText(chat.profile.battery), color = deepTeal)
                                 Text(chat.lastMessage?.text ?: "Можно начать с короткого сообщения", maxLines = 1, overflow = TextOverflow.Ellipsis, color = secondaryText)
                             }
                             if (chat.unreadCount > 0) Badge(containerColor = deepTeal) { Text(chat.unreadCount.toString()) }
@@ -834,7 +931,8 @@ private fun ChatList(chats: List<ChatPreview>, api: ApiClient, onOpen: (RemotePr
 private fun Conversation(
     peer: RemoteProfile,
     myId: String,
-    sentId: Long?, messages: List<ChatMessage>,
+    onBlock: () -> Unit,
+    typing: Boolean, sentId: Long?, messages: List<ChatMessage>,
     draft: String,
     more: Boolean, onOlder: () -> Unit, onVisible: (List<Long>) -> Unit,
     onDraft: (String) -> Unit,
@@ -862,7 +960,7 @@ private fun Conversation(
             .collect { onVisible(it) }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
-        Surface(color = softTeal, modifier = Modifier.fillMaxWidth()) {
+        if (!typing) Surface(color = softTeal, modifier = Modifier.fillMaxWidth()) {
             Text(peer.replyPace.ifBlank { "Можно отвечать в своём темпе" } + " · " + peer.communication, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(14.dp), color = nightInk)
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), state = listState, reverseLayout = true, contentPadding = PaddingValues(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -880,12 +978,13 @@ private fun Conversation(
             }
             if (more) item { TextButton(onClick = onOlder, enabled = enabled) { Text("Предыдущие сообщения") } }
         }
-        if (listState.firstVisibleItemIndex > 0) TextButton(onClick = {
+        if (!typing && listState.firstVisibleItemIndex > 0) TextButton(onClick = {
             scope.launch { listState.scrollToItem(0) }
         }) { Text("К последним сообщениям") }
-        if (messages.isEmpty()) Text("Пока нет сообщений. Можно начать с короткого приветствия.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = secondaryText)
-        Text(if (overflow) "Не хватает места. Сократите черновик." else "Шаблон добавится в черновик. Отправляете вы.", modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = secondaryText)
-        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!typing && messages.isEmpty()) Text("Пока нет сообщений. Можно начать с короткого приветствия.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = secondaryText)
+        if (!typing || overflow) Text(if (overflow) "Не хватает места. Сократите черновик." else "Шаблон добавится в черновик. Отправляете вы.", modifier = Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium, color = secondaryText)
+        if (!typing) LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { ExitChoices(::append, onBlock) }
             item { AssistChip(onClick = { plan = true }, label = { Text("План встречи") }) }
             items(listOf(
                 "Уточнить" to "Можешь пояснить, что ты имеешь в виду?",
@@ -911,6 +1010,9 @@ private fun ProfileEditor(
     photoVersion: Int,
     photos: Boolean, swipes: Boolean, receipts: Boolean,
     setOption: (String, Boolean) -> Unit,
+    saveDetails: SaveDetails,
+    blocked: Map<String, String>, unblock: (String) -> Unit,
+    deleteAccount: () -> Unit,
     onDeletePhoto: () -> Unit,
     onPickPhoto: () -> Unit,
     onSave: (RemoteProfile) -> Unit,
@@ -926,7 +1028,8 @@ private fun ProfileEditor(
     var sensory by rememberSaveable(me.id) { mutableStateOf(me.sensoryPreferences) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Моя анкета", style = MaterialTheme.typography.headlineSmall, color = nightInk, fontWeight = FontWeight.Black)
-        Text("Ваши правила общения видны другим людям до начала разговора.", color = secondaryText)
+        SearchSettings(me, saveDetails)
+        PassportEditor(me, saveDetails)
         Surface(shape = RoundedCornerShape(22.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Portrait(me, api, Modifier.fillMaxWidth().aspectRatio(.75f).clip(RoundedCornerShape(16.dp)), photoVersion)
@@ -969,6 +1072,16 @@ private fun ProfileEditor(
             modifier = Modifier.fillMaxWidth().height(52.dp),
             shape = RoundedCornerShape(16.dp)
         ) { Text("Сохранить анкету") }
+        if (blocked.isNotEmpty()) {
+            Text("Заблокированные", fontWeight = FontWeight.Bold)
+            blocked.forEach { (id, name) ->
+                androidx.compose.runtime.key(id) {
+                    ConfirmAction("Снять блокировку · $name", "Для нового чата нужна взаимная симпатия.") { unblock(id) }
+                }
+            }
+        }
+        ConfirmAction("Удалить анкету навсегда",
+            "Удалятся профиль, фото, симпатии и переписка у обоих участников. Код перестанет работать. Если нужен перерыв, можно приостановить поиск.", deleteAccount)
         TextButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) { Text("Выйти и сменить вход") }
         Spacer(Modifier.height(12.dp))
     }

@@ -58,6 +58,67 @@ class ServerTest(unittest.TestCase):
             self.assertTrue(by_id[pid]["purpose"])
         self.assertEqual(self.request("GET", "/api/me", self.codes["you"])[1]["me"]["name"], "Test")
 
+    def matched_pair(self):
+        a, b = self.codes["you"], self.codes["friend1"]
+        self.request("POST", "/api/likes/friend1", a)
+        self.request("POST", "/api/likes/you", b)
+        self.request("POST", "/api/chats/friend1", a, {"text": "Hello"})
+        return a, b
+
+    def test_visibility(self):
+        a, b = self.matched_pair()
+        def peer():
+            return self.request("GET", "/api/chats", b)[1]["chats"][0]["profile"]
+        details = {"passport": {"calls": "Text first"}, "battery": "slow",
+                   "topic": "Python", "story": "I make games"}
+        self.assertEqual(self.request("PUT", "/api/me/details", a, details)[0], 200)
+        self.assertNotIn("passport", peer())
+        self.assertEqual(peer()["battery"], "slow")
+        self.assertEqual(peer()["story"], "I make games")
+        self.request("PUT", "/api/me/details", a, {"showPassport": True})
+        self.assertEqual(peer()["passport"], details["passport"])
+        feed = self.request("GET", "/api/profiles", b)[1]["profiles"]
+        self.assertFalse(any("battery" in p for p in feed))
+        for data in [{"battery": "xyz"}, {"paused": 1}, {"passport": {"calls": 1}}, {"story": ""}]:
+            self.assertEqual(self.request("PUT", "/api/me/details", a, data)[0], 400)
+
+    def test_pause_keeps_chat(self):
+        a, b = self.matched_pair()
+        self.request("PUT", "/api/me/details", a, {"paused": True})
+        self.assertEqual(self.request("GET", "/api/profiles", a)[1]["profiles"], [])
+        self.assertFalse(any(p["id"] == "you" for p in self.request("GET", "/api/profiles", b)[1]["profiles"]))
+        self.assertEqual(self.request("POST", "/api/likes/you", self.codes["friend2"])[0], 403)
+        self.assertEqual(self.request("GET", "/api/chats/you", b)[0], 200)
+        self.assertEqual(len(self.request("GET", "/api/chats", b)[1]["chats"]), 1)
+        self.request("PUT", "/api/me/details", a, {"paused": False})
+        self.assertTrue(self.request("GET", "/api/profiles", a)[1]["profiles"])
+
+    def test_block_and_unblock(self):
+        a, b = self.matched_pair()
+        self.request("POST", "/api/blocks/friend1", a)
+        self.assertIn("friend1", self.request("GET", "/api/blocks", a)[1]["names"])
+        for code, pid in ((a, "friend1"), (b, "you")):
+            self.assertEqual(self.request("GET", "/api/chats", code)[1]["chats"], [])
+            self.assertEqual(self.request("GET", "/api/chats/"+pid, code)[0], 403)
+            self.assertEqual(self.request("POST", "/api/chats/"+pid, code, {"text":"hi"})[0], 403)
+            self.assertEqual(self.request("POST", "/api/likes/"+pid, code)[0], 403)
+            self.assertFalse(any(p["id"] == pid for p in self.request("GET", "/api/profiles", code)[1]["profiles"]))
+        self.request("DELETE", "/api/blocks/friend1", a)
+        self.assertEqual(self.request("GET", "/api/chats/you", b)[0], 403)
+        self.assertEqual(self.request("POST", "/api/likes/you", b)[0], 200)
+
+    def test_deleted_account_stays_deleted(self):
+        a, b = self.matched_pair()
+        self.request("POST", "/api/blocks/lev", a)
+        self.assertEqual(self.request("DELETE", "/api/me", a)[0], 200)
+        codes = init_db(self.db, self.db.parent / "invites.json")
+        self.assertNotIn("you", codes)
+        self.assertEqual(self.request("GET", "/api/me", a)[0], 401)
+        self.assertEqual(self.request("GET", "/api/me", b)[0], 200)
+        with connect(self.db) as con:
+            self.assertEqual(con.execute("SELECT count(*) FROM messages").fetchone()[0], 0)
+            self.assertEqual(con.execute("SELECT count(*) FROM blocks").fetchone()[0], 0)
+
     def test_login_and_mutual_interest(self):
         code = self.codes["you"]
         status, response = self.request("POST", "/api/session", data={"code": code})
