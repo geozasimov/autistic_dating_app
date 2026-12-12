@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FeedRoundTest {
+    @Test fun cropNeverShowsMargins() {
+        for ((w, h) in listOf(1600 to 900, 900 to 1600, 900 to 1200)) {
+            val moved = Crop().move(w, h, 9f, 10f, -10f)
+            assertEquals(5f, moved.zoom)
+            for (c in listOf(moved, moved.move(w, h, .01f, -10f, 10f))) {
+                assertTrue(1f + 2 * kotlin.math.abs(c.x) <= w * c.scale(w, h) + .001f)
+                assertTrue(1f + 2 * kotlin.math.abs(c.y) <= h * c.scale(w, h) * .75f + .001f)
+            }
+        }
+    }
+
     @Test fun leftSkipsRightLikesAndShortSwipesCancel() {
         assertEquals(SwipeAction.SKIP, swipeAction(-72f, 72f, false))
         assertEquals(SwipeAction.LIKE, swipeAction(72f, 72f, false))

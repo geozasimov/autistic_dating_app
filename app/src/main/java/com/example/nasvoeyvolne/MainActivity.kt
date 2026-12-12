@@ -91,7 +91,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import androidx.compose.foundation.layout.aspectRatio
 import kotlin.math.roundToInt
 
 private val nightInk = Color(0xFF17333A)
@@ -147,19 +147,32 @@ private object AutiDateTheme {
 }
 
 class MainActivity : ComponentActivity() {
-    private fun preparePhoto(uri: Uri): ByteArray {
+    private fun preparePhoto(uri: Uri): Bitmap {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Не удалось открыть фото" }
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1200) sample *= 2
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2400) sample *= 2
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
         val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
             ?: throw IllegalArgumentException("Не удалось открыть фото")
-        val output = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output)
-        bitmap.recycle()
-        return output.toByteArray().also { require(it.size <= 1_500_000) { "Фото слишком большое" } }
+        val orientation = runCatching {
+            contentResolver.openInputStream(uri)?.use {
+                android.media.ExifInterface(it).getAttributeInt("Orientation", 1)
+            }
+        }.getOrNull()
+        val matrix = android.graphics.Matrix()
+        when (orientation) {
+            2 -> matrix.setScale(-1f, 1f)
+            3 -> matrix.setRotate(180f)
+            4 -> matrix.setScale(1f, -1f)
+            5 -> { matrix.setRotate(90f); matrix.postScale(-1f, 1f) }
+            6 -> matrix.setRotate(90f)
+            7 -> { matrix.setRotate(-90f); matrix.postScale(-1f, 1f) }
+            8 -> matrix.setRotate(-90f)
+            else -> return bitmap
+        }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -221,11 +234,11 @@ class MainActivity : ComponentActivity() {
             BackHandler(me != null && (selectedChat != null || page != Page.FEED || busy)) {
                 if (selectedChat != null) closeChat() else if (!busy) page = Page.FEED
             }
+            var pendingPhoto by remember { mutableStateOf<Bitmap?>(null) }
+            var sentId by remember { mutableStateOf<Long?>(null) }
             val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
                 if (uri != null) request {
-                    val bytes = withContext(Dispatchers.IO) { preparePhoto(uri) }
-                    withContext(Dispatchers.IO) { api().uploadPhoto(bytes) }
-                    photoVersion++
+                    pendingPhoto = withContext(Dispatchers.IO) { preparePhoto(uri) }
                 }
             }
 
@@ -277,6 +290,16 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 } else {
+                    pendingPhoto?.let { photo ->
+                        CropDialog(photo, { pendingPhoto = null }) { crop ->
+                            pendingPhoto = null
+                            request {
+                                withContext(Dispatchers.IO) { api().uploadPhoto(crop.jpeg(photo)) }
+                                photoVersion++
+                                notice("Фото сохранено")
+                            }
+                        }
+                    }
                     Scaffold(
                         containerColor = pageBackground,
                         topBar = {
@@ -317,7 +340,7 @@ class MainActivity : ComponentActivity() {
                                 selectedChat != null -> Conversation(
                                     peer = selectedChat!!,
                                     myId = me!!.id,
-                                    messages = messages,
+                                    sentId = sentId, messages = messages,
                                     draft = draft,
                                     onDraft = { drafts[selectedChat!!.id] = it.take(1000) },
                                     onVisible = { visible = it },
@@ -337,6 +360,7 @@ class MainActivity : ComponentActivity() {
                                         if (text.isNotEmpty()) request {
                                             val sent = withContext(Dispatchers.IO) { api().sendMessage(peer.id, text) }
                                             messages = mergeHistory(messages, listOf(sent))
+                                            sentId = sent.id
                                             if (drafts[peer.id]?.trim() == text) drafts.remove(peer.id)
                                             chats = withContext(Dispatchers.IO) { api().chats() }
                                         }
@@ -699,9 +723,9 @@ private fun Portrait(person: RemoteProfile, api: ApiClient, modifier: Modifier =
                 } finally { decoder.recycle() }
             }
         }
-        Image(bitmap, label, frame, contentScale = ContentScale.Fit)
-    } else if (picture != null) Image(painterResource(picture), label, frame, contentScale = ContentScale.Fit)
-    else if (remote != null) Image(remote!!, label, frame, contentScale = ContentScale.Fit)
+        Image(bitmap, label, frame, contentScale = ContentScale.Crop)
+    } else if (picture != null) Image(painterResource(picture), label, frame, contentScale = ContentScale.Crop)
+    else if (remote != null) Image(remote!!, label, frame, contentScale = ContentScale.Crop)
     else Box(modifier.background(softTeal), contentAlignment = Alignment.Center) {
         Text(person.name.take(1).uppercase(), style = MaterialTheme.typography.headlineSmall, color = deepTeal, fontWeight = FontWeight.Black)
     }
@@ -746,7 +770,7 @@ private fun SwipeProfile(me: RemoteProfile, photos: Boolean, swipes: Boolean, pe
                         style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 }
             }
-            if (photos) Portrait(person, api, Modifier.fillMaxWidth().height(380.dp))
+            if (photos) Portrait(person, api, Modifier.fillMaxWidth().aspectRatio(.75f))
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(person.interests, color = deepTeal, fontWeight = FontWeight.Bold)
                 Divider(color = border)
@@ -791,7 +815,7 @@ private fun ChatList(chats: List<ChatPreview>, api: ApiClient, onOpen: (RemotePr
                 items(chats, key = { it.profile.id }) { chat ->
                     ElevatedCard(onClick = { onOpen(chat.profile) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Portrait(chat.profile, api, Modifier.size(62.dp).clip(RoundedCornerShape(12.dp)).background(softTeal).padding(3.dp))
+                            Portrait(chat.profile, api, Modifier.width(54.dp).aspectRatio(.75f).clip(RoundedCornerShape(12.dp)))
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(chat.profile.name, color = nightInk, fontWeight = FontWeight.Bold)
@@ -810,7 +834,7 @@ private fun ChatList(chats: List<ChatPreview>, api: ApiClient, onOpen: (RemotePr
 private fun Conversation(
     peer: RemoteProfile,
     myId: String,
-    messages: List<ChatMessage>,
+    sentId: Long?, messages: List<ChatMessage>,
     draft: String,
     more: Boolean, onOlder: () -> Unit, onVisible: (List<Long>) -> Unit,
     onDraft: (String) -> Unit,
@@ -829,6 +853,9 @@ private fun Conversation(
     if (plan) MeetingPlan(peer, 1000 - draft.length - (if (draft.isBlank()) 0 else 1), { plan = false }) {
         append(it)
         plan = false
+    }
+    LaunchedEffect(sentId) {
+        if (sentId != null && messages.any { it.id == sentId }) listState.scrollToItem(0)
     }
     LaunchedEffect(listState) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long } }
@@ -902,7 +929,7 @@ private fun ProfileEditor(
         Text("Ваши правила общения видны другим людям до начала разговора.", color = secondaryText)
         Surface(shape = RoundedCornerShape(22.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Portrait(me, api, Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(16.dp)).background(softTeal).padding(6.dp), photoVersion)
+                Portrait(me, api, Modifier.fillMaxWidth().aspectRatio(.75f).clip(RoundedCornerShape(16.dp)), photoVersion)
                 TextButton(onClick = onPickPhoto) { Text("Выбрать фото · необязательно") }
                 ConfirmAction("Удалить фото", "Другие участники перестанут видеть это фото.", onDeletePhoto)
                 Text("О вас", style = MaterialTheme.typography.labelLarge, color = deepTeal, fontWeight = FontWeight.Bold)
