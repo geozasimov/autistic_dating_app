@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FeedRoundTest {
+    @Test fun leftSkipsRightLikesAndShortSwipesCancel() {
+        assertEquals(SwipeAction.SKIP, swipeAction(-72f, 72f, false))
+        assertEquals(SwipeAction.LIKE, swipeAction(72f, 72f, false))
+        for (delta in listOf(-71f, 0f, 71f)) {
+            assertEquals(SwipeAction.NONE, swipeAction(delta, 72f, false))
+        }
+    }
+
+    @Test fun swipesNeverChangeAnExistingLike() {
+        assertEquals(SwipeAction.NEXT, swipeAction(-100f, 72f, true))
+        assertEquals(SwipeAction.NEXT, swipeAction(100f, 72f, true))
+        assertEquals(SwipeAction.NONE, swipeAction(30f, 72f, true))
+    }
+
     private val liked = RemoteProfile("mira", "Mira", 25, "", "", "", likedByMe = true, matched = true)
     private val other = liked.copy(id = "friend", likedByMe = false, matched = false)
     private val profiles = listOf(liked, other)

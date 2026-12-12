@@ -16,3 +16,12 @@ internal data class FeedRound(
     fun undo() = skipped.lastOrNull()?.let { restore(it) } ?: this
     fun restart() = FeedRound()
 }
+
+internal enum class SwipeAction { NONE, SKIP, LIKE, NEXT }
+
+internal fun swipeAction(distance: Float, threshold: Float, liked: Boolean) = when {
+    kotlin.math.abs(distance) < threshold -> SwipeAction.NONE
+    liked -> SwipeAction.NEXT
+    distance > 0 -> SwipeAction.LIKE
+    else -> SwipeAction.SKIP
+}

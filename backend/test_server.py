@@ -45,6 +45,19 @@ class ServerTest(unittest.TestCase):
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
 
+    def test_more_demo_profiles_on_existing_database(self):
+        with connect(self.db) as con:
+            con.execute("DELETE FROM profiles WHERE id='lisa'")
+            con.execute("UPDATE profiles SET name='Test' WHERE id='you'")
+        for _ in range(2):
+            init_db(self.db, self.db.parent / "invites.json")
+        profiles = self.request("GET", "/api/profiles", self.codes["you"])[1]["profiles"]
+        self.assertEqual(len(profiles), 11)
+        by_id = {p["id"]: p for p in profiles}
+        for pid in ("lisa", "ilya", "aya", "timur", "vera", "lev"):
+            self.assertTrue(by_id[pid]["purpose"])
+        self.assertEqual(self.request("GET", "/api/me", self.codes["you"])[1]["me"]["name"], "Test")
+
     def test_login_and_mutual_interest(self):
         code = self.codes["you"]
         status, response = self.request("POST", "/api/session", data={"code": code})

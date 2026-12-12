@@ -32,7 +32,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
@@ -110,7 +113,10 @@ private val autiTypography = Typography().run {
     )
 }
 
+private val portraitCells = listOf("lisa", "ilya", "aya", "timur", "vera", "lev")
+
 private fun photoId(id: String): Int? = when (id) {
+    in portraitCells -> R.drawable.portraits
     "mira" -> R.drawable.mira
     "alex" -> R.drawable.alex
     "sasha" -> R.drawable.sasha
@@ -574,45 +580,93 @@ private fun FeedScreen(
     val scroll = rememberScrollState()
     LaunchedEffect(available.firstOrNull()?.id) { scroll.scrollTo(0) }
     val viewed = (profilesCount - available.size).coerceAtLeast(0).coerceAtMost(profilesCount)
-    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(shape = RoundedCornerShape(20.dp), color = softBlue, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Сначала ясность", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Bold)
-                Text("У каждой анкеты видны интересы, темп ответов и комфортный формат встречи.", color = secondaryText)
-            }
-        }
-        if (matchName.isNotBlank()) {
-            Surface(shape = RoundedCornerShape(20.dp), color = softApricot, modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Взаимный интерес", color = nightInk, fontWeight = FontWeight.Bold)
-                        Text("Совпадение · $matchName", color = secondaryText)
+    val person = available.firstOrNull()
+    var drag by remember(person?.id, person?.likedByMe, swipes, enabled) { mutableFloatStateOf(0f) }
+    var expandedLikes by remember(person?.id, likes.size) { mutableStateOf(false) }
+    val threshold = with(LocalDensity.current) { 72.dp.toPx() }
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (matchName.isNotBlank()) {
+                Surface(shape = RoundedCornerShape(20.dp), color = softApricot, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Взаимный интерес", color = nightInk, fontWeight = FontWeight.Bold)
+                            Text("Совпадение · $matchName", color = secondaryText)
+                        }
+                        Button(onClick = onOpenMatch, enabled = enabled, shape = RoundedCornerShape(14.dp)) { Text("Открыть чат") }
                     }
-                    Button(onClick = onOpenMatch, enabled = enabled, shape = RoundedCornerShape(14.dp)) { Text("Открыть чат") }
                 }
             }
-        }
-        var expanded by remember { mutableStateOf(false) }
-        Row {
-            if (onUndo != null) TextButton(onClick = onUndo, enabled = enabled) { Text("Вернуть пропуск") }
-            if (likes.isNotEmpty()) TextButton(onClick = { expanded = !expanded }) { Text("Симпатии · ${likes.size}") }
-        }
-        if (expanded) likes.forEach { person ->
-            androidx.compose.runtime.key(person.id) {
-                ConfirmAction("Отозвать · ${person.name}", "Чат закроется для обоих. История сохранится на случай новой взаимной симпатии.") { onUnlike(person) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("$viewed из $profilesCount", Modifier.weight(1f), color = deepTeal, fontWeight = FontWeight.Bold)
+                if (onUndo != null) TextButton(onClick = onUndo, enabled = enabled) { Text("Вернуть пропуск") }
+                if (likes.isNotEmpty()) TextButton(onClick = { expandedLikes = !expandedLikes }) { Text("Симпатии · ${likes.size}") }
             }
-        }
-        Text("Просмотрено $viewed из $profilesCount", color = secondaryText, style = MaterialTheme.typography.labelLarge)
-        if (available.isEmpty()) {
-            Surface(shape = RoundedCornerShape(22.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Все анкеты просмотрены", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Bold)
-                    Text("Покажем все анкеты заново. Симпатии и чаты сохранятся.", color = secondaryText)
-                    OutlinedButton(onClick = onReset, enabled = enabled) { Text("Начать сначала") }
+            LinearProgressIndicator(progress = { viewed.toFloat() / profilesCount.coerceAtLeast(1) },
+                modifier = Modifier.fillMaxWidth(), color = deepTeal, trackColor = softTeal)
+            if (expandedLikes) likes.forEach { person ->
+                androidx.compose.runtime.key(person.id) {
+                    ConfirmAction("Отозвать · ${person.name}", "Чат закроется для обоих. История сохранится на случай новой взаимной симпатии.") { onUnlike(person) }
                 }
             }
-        } else {
-            SwipeProfile(me, photos, swipes, person = available.first(), api = api, enabled = enabled, onSkip = { onSkip(available.first()) }, onLike = { onLike(available.first()) })
+            if (person == null) {
+                Surface(shape = RoundedCornerShape(22.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Все анкеты просмотрены", style = MaterialTheme.typography.titleLarge, color = nightInk, fontWeight = FontWeight.Bold)
+                        Text("Покажем все анкеты заново. Симпатии и чаты сохранятся.", color = secondaryText)
+                        OutlinedButton(onClick = onReset, enabled = enabled) { Text("Начать сначала") }
+                    }
+                }
+            } else {
+                SwipeProfile(me, photos, swipes, person, api, enabled && !expandedLikes, drag, { drag = it }, threshold,
+                    onSkip = { onSkip(person) }, onLike = { onLike(person) })
+            }
+        }
+        if (person != null && !expandedLikes) {
+            DeckActions(person, enabled, swipes, swipeAction(drag, threshold, person.likedByMe),
+                onSkip = { onSkip(person) }, onLike = { onLike(person) })
+        }
+    }
+}
+
+@Composable
+private fun DeckActions(person: RemoteProfile, enabled: Boolean, swipes: Boolean, action: SwipeAction,
+                        onSkip: () -> Unit, onLike: () -> Unit) {
+    Surface(color = Color.White, shadowElevation = 5.dp) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val hint = when {
+                action == SwipeAction.LIKE -> "Отпустите, чтобы отправить симпатию"
+                action == SwipeAction.SKIP -> "Отпустите, чтобы пропустить"
+                action == SwipeAction.NEXT -> "Отпустите, чтобы перейти дальше"
+                person.matched -> "Взаимная симпатия · чат открыт"
+                person.likedByMe -> "Симпатия уже отправлена"
+                swipes -> "Свайп влево — пропуск, вправо — симпатия"
+                else -> null
+            }
+            if (hint != null) Text(hint, Modifier.fillMaxWidth(), color = deepTeal,
+                style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+            val shape = RoundedCornerShape(18.dp)
+            if (person.likedByMe) {
+                Button(onClick = onSkip, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    shape = shape) { Text("Дальше") }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = onSkip, enabled = enabled, shape = shape,
+                        modifier = Modifier.weight(1f).heightIn(min = 52.dp), contentPadding = PaddingValues(8.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor =
+                            if (action == SwipeAction.SKIP) softApricot else Color.White)) {
+                        Text(if (swipes) "← Пропустить" else "Пропустить", color = nightInk)
+                    }
+                    Button(onClick = onLike, enabled = enabled, shape = shape,
+                        modifier = Modifier.weight(1f).heightIn(min = 52.dp), contentPadding = PaddingValues(8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor =
+                            if (action == SwipeAction.LIKE) nightInk else deepTeal)) {
+                        Text(if (swipes) "Симпатия →" else "Симпатия")
+                    }
+                }
+            }
         }
     }
 }
@@ -627,64 +681,85 @@ private fun Portrait(person: RemoteProfile, api: ApiClient, modifier: Modifier =
             remote = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
         } catch (_: Exception) { remote = null }
     }
-    if (picture != null) Image(painterResource(picture), contentDescription = "Фото: ${person.name}", modifier = modifier, contentScale = ContentScale.Crop)
-    else if (remote != null) Image(remote!!, contentDescription = "Фото: ${person.name}", modifier = modifier, contentScale = ContentScale.Crop)
+    val frame = modifier.background(softTeal)
+    val label = "Фото: ${person.name}"
+    if (picture == R.drawable.portraits) {
+        val resources = LocalContext.current.resources
+        val bitmap = remember(person.id, resources) {
+            // Six equal cells, row-major. Decode only the selected portrait.
+            val index = portraitCells.indexOf(person.id)
+            resources.openRawResource(R.drawable.portraits).use { stream ->
+                val decoder = android.graphics.BitmapRegionDecoder.newInstance(stream, false)!!
+                try {
+                    val x = index % 3
+                    val y = index / 3
+                    val rect = android.graphics.Rect(x * decoder.width / 3, y * decoder.height / 2,
+                        (x + 1) * decoder.width / 3, (y + 1) * decoder.height / 2)
+                    decoder.decodeRegion(rect, null)!!.asImageBitmap()
+                } finally { decoder.recycle() }
+            }
+        }
+        Image(bitmap, label, frame, contentScale = ContentScale.Fit)
+    } else if (picture != null) Image(painterResource(picture), label, frame, contentScale = ContentScale.Fit)
+    else if (remote != null) Image(remote!!, label, frame, contentScale = ContentScale.Fit)
     else Box(modifier.background(softTeal), contentAlignment = Alignment.Center) {
         Text(person.name.take(1).uppercase(), style = MaterialTheme.typography.headlineSmall, color = deepTeal, fontWeight = FontWeight.Black)
     }
 }
 
 @Composable
-private fun SwipeProfile(me: RemoteProfile, photos: Boolean, swipes: Boolean, person: RemoteProfile, api: ApiClient, enabled: Boolean, onSkip: () -> Unit, onLike: () -> Unit) {
-    var drag by remember(person.id) { mutableFloatStateOf(0f) }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ElevatedCard(
-            modifier = Modifier.fillMaxWidth().offset { IntOffset(drag.roundToInt(), 0) }
-                .pointerInput(person.id, enabled, swipes) {
-                    if (enabled && swipes) detectHorizontalDragGestures(
-                        onDragCancel = { drag = 0f },
-                        onHorizontalDrag = { change, amount -> change.consume(); drag += amount },
-                        onDragEnd = {
-                            when {
-                                drag > 72.dp.toPx() && !person.likedByMe -> onLike()
-                                kotlin.math.abs(drag) > 72.dp.toPx() -> onSkip()
-                            }
-                            drag = 0f
+private fun SwipeProfile(me: RemoteProfile, photos: Boolean, swipes: Boolean, person: RemoteProfile,
+                         api: ApiClient, enabled: Boolean, drag: Float, setDrag: (Float) -> Unit,
+                         threshold: Float, onSkip: () -> Unit, onLike: () -> Unit) {
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth().offset { IntOffset(drag.coerceIn(-threshold, threshold).roundToInt(), 0) }
+            .pointerInput(person.id, person.likedByMe, enabled, swipes, threshold) {
+                var distance = 0f
+                if (enabled && swipes) detectHorizontalDragGestures(
+                    onDragStart = { distance = 0f },
+                    onDragCancel = { setDrag(0f) },
+                    onHorizontalDrag = { change, amount ->
+                        change.consume()
+                        distance += amount
+                        setDrag(distance)
+                    },
+                    onDragEnd = {
+                        setDrag(0f)
+                        when (swipeAction(distance, threshold, person.likedByMe)) {
+                            SwipeAction.LIKE -> onLike()
+                            SwipeAction.SKIP, SwipeAction.NEXT -> onSkip()
+                            SwipeAction.NONE -> Unit
                         }
-                    )
-                },
-            shape = RoundedCornerShape(26.dp),
-            colors = CardDefaults.elevatedCardColors(containerColor = Color.White)
-        ) {
-            Column {
-                if (photos) Portrait(person, api, Modifier.fillMaxWidth().height(280.dp))
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (photoId(person.id) != null) "ДЕМО · НЕ ОТВЕЧАЕТ" else "УЧАСТНИК", color = deepTeal, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    Text("${person.name}, ${person.age}", style = MaterialTheme.typography.headlineSmall, color = nightInk, fontWeight = FontWeight.Black)
-                    Text(person.interests, color = deepTeal, fontWeight = FontWeight.Bold)
-                    Divider(color = border)
-                    val shared = sharedInterests(me.interests, person.interests)
-                    if (shared.isNotEmpty()) Surface(color = softTeal, shape = RoundedCornerShape(14.dp)) {
-                        Text("Общие интересы · " + shared.joinToString(), Modifier.padding(12.dp), color = deepTeal)
                     }
-                    if (person.purpose.isNotBlank()) PreferenceLine("Цель знакомства", person.purpose)
-                    PreferenceLine("Общение", person.communication)
-                    PreferenceLine("Первая встреча", person.firstMeeting)
-                    if (person.replyPace.isNotBlank()) PreferenceLine("Темп ответов", person.replyPace)
-                    if (person.sensoryPreferences.isNotBlank()) PreferenceLine("Комфортно", person.sensoryPreferences)
+                )
+            },
+        shape = RoundedCornerShape(26.dp),
+        colors = CardDefaults.elevatedCardColors(containerColor = Color.White)
+    ) {
+        Column {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${person.name}, ${person.age}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                    color = nightInk, fontWeight = FontWeight.Bold)
+                Surface(color = softTeal, shape = RoundedCornerShape(12.dp)) {
+                    Text(if (photoId(person.id) != null) "Демо · без ответов" else "Участник",
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = deepTeal,
+                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 }
             }
-        }
-        if (person.likedByMe) {
-            Text(if (person.matched) "Взаимная симпатия · чат открыт" else "Вы уже отправили симпатию", color = deepTeal)
-            Button(onClick = onSkip, enabled = enabled, modifier = Modifier.fillMaxWidth().height(52.dp),
-                shape = RoundedCornerShape(16.dp)) { Text("Дальше") }
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = onSkip, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Пропустить") }
-                Button(onClick = onLike, enabled = enabled, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Мне интересно") }
+            if (photos) Portrait(person, api, Modifier.fillMaxWidth().height(380.dp))
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(person.interests, color = deepTeal, fontWeight = FontWeight.Bold)
+                Divider(color = border)
+                val shared = sharedInterests(me.interests, person.interests)
+                if (shared.isNotEmpty()) Surface(color = softTeal, shape = RoundedCornerShape(14.dp)) {
+                    Text("Общие интересы · " + shared.joinToString(), Modifier.padding(12.dp), color = deepTeal)
+                }
+                if (person.purpose.isNotBlank()) PreferenceLine("Цель знакомства", person.purpose)
+                PreferenceLine("Общение", person.communication)
+                PreferenceLine("Первая встреча", person.firstMeeting)
+                if (person.replyPace.isNotBlank()) PreferenceLine("Темп ответов", person.replyPace)
+                if (person.sensoryPreferences.isNotBlank()) PreferenceLine("Комфортно", person.sensoryPreferences)
             }
-            Text(if (swipes) "Влево — пропустить, вправо — проявить интерес." else "Свайпы отключены.", color = secondaryText, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -716,7 +791,7 @@ private fun ChatList(chats: List<ChatPreview>, api: ApiClient, onOpen: (RemotePr
                 items(chats, key = { it.profile.id }) { chat ->
                     ElevatedCard(onClick = { onOpen(chat.profile) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Portrait(chat.profile, api, Modifier.size(62.dp).clip(CircleShape))
+                            Portrait(chat.profile, api, Modifier.size(62.dp).clip(RoundedCornerShape(12.dp)).background(softTeal).padding(3.dp))
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(chat.profile.name, color = nightInk, fontWeight = FontWeight.Bold)
@@ -827,7 +902,7 @@ private fun ProfileEditor(
         Text("Ваши правила общения видны другим людям до начала разговора.", color = secondaryText)
         Surface(shape = RoundedCornerShape(22.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Portrait(me, api, Modifier.size(116.dp).clip(RoundedCornerShape(20.dp)), photoVersion)
+                Portrait(me, api, Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(16.dp)).background(softTeal).padding(6.dp), photoVersion)
                 TextButton(onClick = onPickPhoto) { Text("Выбрать фото · необязательно") }
                 ConfirmAction("Удалить фото", "Другие участники перестанут видеть это фото.", onDeletePhoto)
                 Text("О вас", style = MaterialTheme.typography.labelLarge, color = deepTeal, fontWeight = FontWeight.Bold)
