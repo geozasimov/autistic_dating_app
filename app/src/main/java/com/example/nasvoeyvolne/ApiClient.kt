@@ -41,8 +41,10 @@ class ApiClient(private val baseUrl: String, private val code: String) {
     private fun call(method: String, path: String, data: JSONObject? = null): JSONObject {
         val connection = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
         connection.requestMethod = method
-        connection.connectTimeout = 8000
-        connection.readTimeout = 8000
+        val sendingPhoto = method == "POST" && (path == "/api/me/photo" ||
+            (path.startsWith("/api/chats/") && data?.has("photo") == true))
+        connection.connectTimeout = if (sendingPhoto) 20_000 else 8_000
+        connection.readTimeout = if (sendingPhoto) 60_000 else 8_000
         connection.setRequestProperty("Accept", "application/json")
         if (path != "/api/session") connection.setRequestProperty("Authorization", "Bearer $code")
         if (data != null) {
@@ -102,7 +104,7 @@ class ApiClient(private val baseUrl: String, private val code: String) {
     private fun download(path: String): ByteArray? {
         val connection = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
         connection.connectTimeout = 8000
-        connection.readTimeout = 8000
+        connection.readTimeout = 30_000
         connection.setRequestProperty("Authorization", "Bearer $code")
         try {
             if (connection.responseCode == 404) return null
