@@ -1,6 +1,6 @@
 # АутиДейт · материалы для защиты
 
-[Запуск](../README.md) · [Проверки](acceptance.md) · [Архитектура](architecture.md)
+[Запуск](../README.md) · [Приёмка 1.1](acceptance.md) · [Отчёт о сборке](../demo/test-summary.md) · [Архитектура](architecture.md)
 
 ## Вступление на 40 секунд
 
